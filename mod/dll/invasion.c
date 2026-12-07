@@ -719,6 +719,7 @@ static void hook_map_load(void) {
 #define SM_CREATE_HANDLE    0x24      // u32, what the implementation's create returned
 #define MULTIPLAY_WHITE     0         // multiplay type 0, as in the run with Seamless Co-op
 static int g_host_test;  // 0 off, 1 waiting for the network, 2 create called, 3 skipped
+static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hold is wanted (hub_arena.h)
 
 // Why the session falls back to "none" (first host test: lobby_state 1 -> 0 within a second, one
 // member). The manager's update (0xdf2a20) polls the create handle (+0x24) through the
@@ -1430,6 +1431,7 @@ static unsigned long long leave_tail_2910(char *sm, unsigned long long arg) {
          (unsigned)((char *)__builtin_return_address(0) - g_base), sm ? *(unsigned *)(sm + 0xc) : 0);
     return ((unsigned long long (*)(char *, unsigned long long))(g_base + 0xdf1180))(sm, arg);
 }
+static unsigned long long hub_init_gate_hook(void);  // hub_arena.h
 static void hook_jump(unsigned rva_site, unsigned rva_target, void *hook, const char *what) {
     unsigned char *site = (unsigned char *)g_base + rva_site;
     int expected = (int)(rva_target - (rva_site + 5));
@@ -1951,15 +1953,16 @@ static void recv_hit_hook(char *module, char *attacker, char *hit, unsigned long
     unsigned site = (unsigned)((char *)__builtin_return_address(0) - g_base) - 5;
     int vdown = victim && !IsBadReadPtr(victim, 0x740) && victim[0x710] == 1;
     int aours = attacker && !IsBadReadPtr(attacker, 0x200) && our_speffect_active(attacker) == 1;
-    if (vdown || aours) {
+    int hub = setting(S_HUB_DUEL) && (victim == local_player() || attacker == local_player());  // hub-duel: every hit by or on us
+    if (vdown || aours || hub) {
         static DWORD next[5];
         unsigned k = 0;
         while (k < 5 && RECV_SITES[k] != site) k++;
         if (k < 5 && (int)(GetTickCount() - next[k]) >= 0) {
             next[k] = GetTickCount() + 1000;
-            logf("finish test: hit received at %x: victim %s state %d (ours %d), attacker %p (ours %d), hit +0x121 %u +0x280 %d",
+            logf("finish test: hit received at %x: victim %s state %d (ours %d), attacker %s %p (ours %d), hit +0x121 %u +0x280 %d",
                  site, victim == local_player() ? "local" : "remote", victim ? (unsigned char)victim[0x710] : -1,
-                 victim ? our_speffect_active(victim) : -1, (void *)attacker, aours, hit ? (unsigned char)hit[0x121] : 0,
+                 victim ? our_speffect_active(victim) : -1, attacker == local_player() ? "local" : "other", (void *)attacker, aours, hit ? (unsigned char)hit[0x121] : 0,
                  hit ? *(int *)(hit + 0x280) : 0);
         }
     }
@@ -2076,7 +2079,8 @@ static unsigned char can_hit_hook(char *module, char *target, char *hit, unsigne
     unsigned char r = ((unsigned char (*)(char *, char *, char *, unsigned long long))(g_base + 0x436370))(module, target, hit, flag);
     char *attacker = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     if (!attacker || !target || IsBadReadPtr(attacker, 0x740) || IsBadReadPtr(target, 0x740)) return r;
-    if (target[0x710] != 1 && our_speffect_active(attacker) != 1) return r;
+    int hub = setting(S_HUB_DUEL) && (attacker == local_player() || target == local_player());  // hub-duel: every hit by or on us
+    if (!hub && target[0x710] != 1 && our_speffect_active(attacker) != 1) return r;
     static DWORD next;
     if ((int)(GetTickCount() - next) < 0) return r;
     next = GetTickCount() + 1000;
@@ -2084,8 +2088,9 @@ static unsigned char can_hit_hook(char *module, char *target, char *hit, unsigne
     ((unsigned char *(*)(void *, unsigned char *))(g_base + 0x3d1b30))(attacker, &ta);
     ((unsigned char *(*)(void *, unsigned char *))(g_base + 0x3d1b30))(target, &tt);
     char *atk = hit && !IsBadReadPtr(hit, 0x18) ? *(char **)(hit + 0x10) : NULL;
-    logf("finish test: can-hit 0x436370 from %x: attacker team %u (ours %d), target team %u state %u, attack flags %02x, mode %u -> %u",
-         (unsigned)((char *)__builtin_return_address(0) - g_base) - 5, ta, our_speffect_active(attacker), tt,
+    logf("finish test: can-hit 0x436370 from %x: attacker %s team %u (ours %d), target %s team %u state %u, attack flags %02x, mode %u -> %u",
+         (unsigned)((char *)__builtin_return_address(0) - g_base) - 5, attacker == local_player() ? "local" : "other", ta,
+         our_speffect_active(attacker), target == local_player() ? "local" : "other", tt,
          (unsigned char)target[0x710], atk && !IsBadReadPtr(atk + 0x81, 1) ? (unsigned char)atk[0x81] : 0xff, (unsigned)(flag & 0xff), r);
     return r;
 }
@@ -3491,6 +3496,7 @@ static void hook_acceptance(void) {
     for (unsigned i = 0; i < sizeof SYNC_SEND_SITES / sizeof *SYNC_SEND_SITES; i++)
         hook_call(SYNC_SEND_SITES[i], RVA_SESSION_SEND, (void *)sync_send_hook, "sync request send");
     hook_call(0xdcdd52, RVA_SESSION_READ, (void *)sync_read_hook, "host sync request read");
+    if (setting(S_HUB_HOST)) hook_call(0xdcdf8a, 0x68b5e0, (void *)hub_init_gate_hook, "hub test (host): HostInitInfo answer gate");
     hook_call(RVA_MATCH_VALUE_CALL, RVA_MATCH_VALUE, (void *)match_value_hook, "player data receive");
     hook_call(RVA_READY_READ_CALL, RVA_READY_READ, (void *)ready_read_hook, "host ready read");
     hook_call(RVA_GO_SEND_CALL, RVA_GO_SEND, (void *)go_send_hook, "host go send");
@@ -4051,6 +4057,8 @@ static DWORD g_request_tick;  // when the last start request arrived
 #define LOBBY_MARK_KEY   "nrpvp"         // "1" on every mod host lobby
 #define LOBBY_PROTO_KEY  "nrpvp_proto"
 #define LOBBY_PROTO      "2"             // 2: with nrpvp_ver (proto-1 clients filter on "1" and never see these lobbies)
+#define HUB_PROTO        "hub-test"      // hub-host's lobby (test): only a hub-join search takes it, every other search skips it
+#define HUB_BLOCK        0x0a000000u     // m10_00_00_00, the Roundtable Hold
 #define LOBBY_GAME_KEY   "nrpvp_game"
 #define LOBBY_GAME       "1.3.3"         // GAME_TIMESTAMP's build
 #define LOBBY_SQUAD_KEY  "nrpvp_squad"
@@ -4435,11 +4443,12 @@ static void host_member_sync(char *sm) {
     }
     int admitted = ((g_admit_kind & 1) && GetTickCount() - g_admit_tick > 1000) ||
                    (waiting_since && GetTickCount() - waiting_since > 2000);
-    if (waiting && *(int *)(sm + 0x10) == 5 && admitted) {
+    // hub-host (test): a session made in the Roundtable Hold stays in role 4 (run 55/46), so it is admitted from 4 too
+    if (waiting && (*(int *)(sm + 0x10) == 5 || (g_hub_hosting && *(int *)(sm + 0x10) == 4)) && admitted) {
         logf("host: admission: switching (%s)", (g_admit_kind & 1) ? "join check passed" : "member stayed 2 s in the session");
         ((void (*)(void *))(g_base + RVA_SM_SET_INGAME))(sm);
-        logf("host: member admitted; session role 5 -> %d (0xdf28e0, as a map load inside the session sets it)",
-             *(int *)(sm + 0x10));
+        logf("host: member admitted; session role -> %d (0xdf28e0, as a map load inside the session sets it)%s",
+             *(int *)(sm + 0x10), g_hub_hosting ? " (hub-host)" : "");
         // a group host's play mode +0xdc/+0xdd is 2 (multiplayer); a solo host's is its context mode, and
         // the equipment packet 0xc goes out only at 2 (0xddfca0)
         char *pd = *(char **)(g_base + 0x3c078d0);
@@ -4817,7 +4826,7 @@ static void lobby_mark(void) {
         log_pending_state("host");
         lobby_set(LOBBY_MARK_KEY, "1");
         lobby_set(LOBBY_OVER_KEY, "0");
-        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
+        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? HUB_PROTO : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
         lobby_set(LOBBY_GAME_KEY, LOBBY_GAME);
         lobby_set(LOBBY_VER_KEY, MOD_VERSION);
         {  // the expedition's start block: what a solo start put in the pending block (SingleStart ->
@@ -4895,7 +4904,7 @@ static void lobby_mark(void) {
     if (g_party_host && !g_in_expedition) free_slots = 0;  // no invaders before the host is in its expedition
     // nor after this day's challenge (day_flow.h: a joining invader leaves at once then, df_lobby_watch); from day 2
     // (7505) on there is room again, until day 2's challenge
-    if (g_df_used) free_slots = 0;
+    if (g_df_used && !g_hub_hosting) free_slots = 0;  // (hub-host: the last expedition's challenge does not count in the hub)
     char text[16];
     snprintf(text, sizeof text, "%u", squad);
     lobby_set(LOBBY_SQUAD_KEY, text);
@@ -5027,7 +5036,7 @@ static int lobby_search_frame(const char *who) {
         const char *afree = g_steam.get_data(g_steam.mm, id, LOBBY_ALLY_FREE_KEY);
         int own = id == g_lobby && g_lobby, slots = g_as_ally ? (afree ? atoi(afree) : 0) : free ? atoi(free) : 0;
         const char *ver = g_steam.get_data(g_steam.mm, id, LOBBY_VER_KEY);
-        int same = proto && !strcmp(proto, LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
+        int same = proto && !strcmp(proto, setting(S_HUB_JOIN) ? HUB_PROTO : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
         version_seen(ver, g_party != 0);
         same = same && !g_pair_unbuilt;  // an unfinished launcher build joins nobody
         int fits = same && !own && slots > 0 && game && !strcmp(game, LOBBY_GAME);
@@ -5440,7 +5449,10 @@ static void join_over(const char *why) {
     // After a map load the player is in another world: Unregister (0xb52ef0, what the game's return to
     // the title uses: cancels the controller's job chain at +0xb0, then step 25) so the game ends that
     // expedition and goes back to the Roundtable Hold, instead of leaving a stray solo world.
-    if (g_move >= 3 && g_qm_ctrl && g_qm_step != QM_STEP_NONE && g_qm_step != 25) {
+    if (g_move >= 3 && setting(S_HUB_JOIN)) {
+        logf("hub test (joiner): join over after the hub load (controller step %d): no Unregister, no expedition end; still in a hub",
+             g_qm_step);
+    } else if (g_move >= 3 && g_qm_ctrl && g_qm_step != QM_STEP_NONE && g_qm_step != 25) {
         logf("move test: map was loaded; controller step %d -> Unregister (0xb52ef0)", g_qm_step);
         ((void (*)(void *))(g_base + RVA_QM_UNREGISTER))(g_qm_ctrl);
         logf("move test: controller +0x40 %d +0x44 %d after Unregister", *(int *)(g_qm_ctrl + 0x40), *(int *)(g_qm_ctrl + 0x44));
@@ -6264,8 +6276,11 @@ static void enter_watch(char *sm) {
         }
         if (g_step_back_to_hub) {
             g_step_back_to_hub = 0;
-            join_over("move test: the map load went back to the Roundtable Hold");
-            return;
+            if (setting(S_HUB_JOIN)) logf("hub test (joiner): the map load is the Roundtable Hold, as hub-join asks (guard off)");
+            else {
+                join_over("move test: the map load went back to the Roundtable Hold");
+                return;
+            }
         }
         if (g_move == 2 && now_ms - g_move_tick > MOVE_LOAD_WAIT_MS) {
             join_over("move test: no map load within 60 s of the forced step");
@@ -6380,6 +6395,10 @@ static void enter_watch(char *sm) {
             if (level_apply(want, "arrival: level from the host's") >= 0) g_level_set = 1;
             break;
         }
+    }
+    if (setting(S_HUB_JOIN) && !setting(S_HUB_DUEL) && g_enter_world && chr && !g_enter_effect) {
+        g_enter_effect = -1;  // hub-join without hub-duel: no hostility, so no team effect (and no death by its loss)
+        team_log("hub test (joiner): no team effect (hub-duel off)");
     }
     if (g_enter_world && chr && !g_enter_effect) {
         team_log("enter test, before the team effect");
@@ -7043,6 +7062,7 @@ static void host_expedition(int step) {
 #include "day_flow.h"
 #include "aow_shop.h"
 #include "voice.h"
+#include "hub_arena.h"
 // Counts for the overlay (counts only: no names, no ids): our lobbies of our version, by the phase the host publishes.
 // In the hub (the local player's map block 0x0a......, m10 the Roundtable Hold) at most every 30 s through its own
 // list request while no search is running; a running search's result is counted instead (counts_from_list).
@@ -7371,7 +7391,10 @@ static int move_force(char *ctrl) {
     // The expedition's start block (as a solo start uses, with +0xaac 1 and reason -14), so the game
     // places the player at the expedition's start; the host's current block only if that key is absent.
     const char *text = g_steam.get_data(g_steam.mm, g_candidate, LOBBY_START_KEY);
-    int at_host = summon_at_host_decide();
+    int hub = setting(S_HUB_JOIN);  // hub-join (test): the host is in its Roundtable Hold; that block, no expedition set-up
+    int at_host = hub ? 0 : summon_at_host_decide();
+    static char hub_text[12];
+    if (hub) snprintf(hub_text, sizeof hub_text, "%08x", HUB_BLOCK), text = hub_text;
     static char field_text[12];
     if (at_host) snprintf(field_text, sizeof field_text, "%08x", g_sah_block), text = field_text;  // the host's field tile
     if (!text || !*text) {
@@ -7387,6 +7410,13 @@ static int move_force(char *ctrl) {
     }
     ctx_log("move test");
     play_state_log("move test, before");
+    if (hub) {
+        // The hub keeps its own play mode (+0xd8/+0xd9 0, the hub's); only the requested multiplayer mode +0xdd = 2, so
+        // that +0xdc becomes 2 at the load and the equipment packet 0xc goes out (slot state bit 8 on the host).
+        ((void (*)(unsigned char))(g_base + 0x200a30))(2);
+        if (gm[0xaf0]) ((void (*)(void))(g_base + 0x6abae0))();
+        play_state_log("hub test (joiner), after");
+    } else {
     {
         const char *hg = g_steam.get_data(g_steam.mm, g_candidate, LOBBY_GEN_KEY);
         logf("move test: generator results: ours %x,%x,%x, host's %s", *(unsigned *)(gm + 0xb48), *(unsigned *)(gm + 0xb54),
@@ -7410,6 +7440,7 @@ static int move_force(char *ctrl) {
     ((void (*)(unsigned char))(g_base + 0x200a30))(2);
     if (gm[0xaf0]) ((void (*)(void))(g_base + 0x6abae0))();
     play_state_log("move test, after");
+    }
     pending_log("before");
     {
         char *g0 = *(char **)(g_base + 0x3c13258);
@@ -7424,7 +7455,7 @@ static int move_force(char *ctrl) {
     // context's vt+8 (0xb44630: reason -14 = 0xfffffff2 at +0x1c, type 14 at +0x20, +0x18 = 1 when the
     // context is not a rejoin) and applies them with 0x740110, which passes the reason to 0x6b0520.
     ((void (*)(int))(g_base + RVA_SET_PENDING_REASON))(-14);
-    pending_log(at_host ? "after (the host's field tile, late summon)" : "after (start block from the host's lobby)");
+    pending_log(hub ? "after (hub-join: the Roundtable Hold)" : at_host ? "after (the host's field tile, late summon)" : "after (start block from the host's lobby)");
     if (at_host) summon_at_host_arm();
     char *ctx = *(char **)(ctrl + 0xa8);
     if (!ctx || *(char **)ctx != g_base + RVA_QM_CTX_VTABLE) {
@@ -7611,7 +7642,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     no_sprint_frame();
     ground_frame();
     lone_down_frame();
-    g_in_exped = step == QM_STEP_INGAME || g_join_in_world();
+    g_in_exped = (step == QM_STEP_INGAME || g_join_in_world()) && !(setting(S_HUB_JOIN) && g_join == 4);  // hub-join: a hub, no expedition
     if (!g_in_exped) g_df_inv_dead = NULL;
     night_hide_frame(g_in_exped);
     if (g_in_exped) tile_log_frame();
@@ -7621,7 +7652,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     {  // a joiner's clock as the host's (owner, 2026-11-22): the same hold at 18:00 and jump to 23:00, from the host's day
        // and challenge as the joiner has taken them (df_state_sync, df_lobby_watch); the host's runs in host_expedition
         static int joined_was;
-        int joined = g_join == 4 && g_join_in_world();
+        int joined = g_join == 4 && g_join_in_world() && !setting(S_HUB_JOIN);
         if (joined) boss_flow_frame(!joined_was);
         joined_was = joined;
     }
@@ -7632,6 +7663,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     squad_count_tick();
     voice_frame();
     counts_tick();
+    hub_frame(step);
     static int told_invader;
     if (g_join != 4) {
         if (told_invader) told_invader = 0, logf("role: no longer an invader; own expeditions host again");
