@@ -128,28 +128,28 @@ static void hub_join_frame(int here) {
     if (got || ++tries >= 10) done_for = g_enter_tick;
 }
 
-// Fire ring (hub-fire-test). The game's border segment (0x140694580, at 0x14069517a): 0x140edce20(effect manager
-// *(0x143c2a098), &ref, &id (u32 807011), *(0x1439b5e90) + 0x10) creates a CS::CSFD4SingleSfxIns into ref (reference
-// counted, count at +8); 0x140ed60c0(&ref, 4x4 float matrix, rows, translation in [12..14], [15] = 1) places it.
-// Stop: vtable +0x80 (0x140ed8b50: +0x35c = 1, then 0x142330dd0 on the effect at +0x90) is the step the instance's own
-// destructor (0x140ed7eb0) begins with; vt +0x88 does the same only while 0x142330da0(+0x90) is false, so that call's
-// true is taken as "already stopped / over". We keep our reference to every effect of the ring, stop and release the
-// old ring before (or, when it runs out, right after) drawing the next, and drop them all when we leave the hub.
-// Coordinates: the frame the effects, the point getter and the player's getter use moves with the player (run of
-// 0.3.6-dev.86); 0x140631530(out, local, &block) / 0x140631740(out, world, &block) convert between it and the hub
-// block's own (MSB) frame (for a block that is neither a field tile nor a small map: plus / minus the block's origin,
+// Fire ring (hub-fire-test). The game's border (0x140694580, every frame of the circle update): each border segment
+// is a node of the map at play area +0x358 with its own timer (node +0x30, seconds). While the player is near, a
+// segment whose timer is below 0 gets a new random timer between play area +0x338 and +0x33c (0x140f56200) and a NEW
+// effect 807011: 0x140edce20(effect manager *(0x143c2a098), &ref, &id, *(0x1439b5e90) + 0x10), placed with
+// 0x140ed60c0(&ref, 4x4 matrix, translation in [12..14]), its reference dropped at once (0x14069517a..0x1406951d2);
+// otherwise the timer runs down by the frame time. So 807011 is a one-shot: the border stays visible because every
+// segment is spawned again and again, the new one over the fading one. (dev.88: our "over" test read every effect as
+// over 14 ms after the draw, and the flames faded.) The same here: 24 segments, each with its own timer; the interval
+// is hub-fire-renew-ms when set, else the play area's own +0x338..+0x33c when they read as seconds (0.05..30), else
+// 2000 ms. Old effects are never stopped: they end by themselves, as the game's do.
+// Coordinates: the frame the effects, the point getter and the player's getter use moves with the player (dev.86);
+// 0x140631530(out, local, &block) turns the hub block's own (MSB) frame into it (for the hub: plus the block's origin,
 // 0x140683000 -> 0x140677d00). The centre is the Shore point's MSB position plus the offset, turned into the current
-// frame at each draw; the ring is drawn again when the hub's origin in that frame moves.
-// Always on in the hub (owner, 2026-12-08). Offsets: the owner's (dx 30, dy -10, dz -40, metres in the hub's own x / y /
-// z), unless hub-fire-dx / -dy / -dz in the DLL's test-settings.toml say otherwise; read every 2 s, a change moves the
-// ring. Lifetime: every 500 ms the ring's effects are checked (reference count 1 = the manager let go; the 0x142330da0
-// test); once half are over the measured lifetime is logged and the ring drawn again, and after that each ring is
-// renewed 1 s before that lifetime.
+// frame for every spawn. Offsets: the owner's (dx 50, dy -5, dz -40, metres in the hub's x / y / z) unless
+// hub-fire-dx / -dy / -dz in the DLL's test-settings.toml say otherwise; read every 2 s with hub-fire-renew-ms.
+// Measurement: one effect (segment 0's newest) is kept with our reference until segment 0 spawns again; its reference
+// count (+8) and 0x142330da0(+0x90) are logged when they change, with the time since its spawn.
 #define RING_POINTS 24
 #define RING_RADIUS 16.0f
 static const float SHORE_MSB[3] = {24.0f, -8.4f, -35.1f};  // MSB of m10_00_00_00, region 10002208 (analysis/16)
-static const float RING_OFFSET[3] = {30.0f, -10.0f, -40.0f};  // the owner's after the dev.87 run (dx, dy, dz)
-static void hub_fire_offset(float o[3]) {
+static const float RING_OFFSET[3] = {50.0f, -5.0f, -40.0f};  // the owner's after the dev.88 run (dx, dy, dz)
+static float hub_fire_read(float off[3]) {  // offsets into off; returns hub-fire-renew-ms, 0 when not set
     static const char *const key[3] = {"hub-fire-dx", "hub-fire-dy", "hub-fire-dz"};
     char path[MAX_PATH], text[4096], v[64];
     next_to_dll(path, sizeof path, "test-settings.toml");
@@ -157,107 +157,78 @@ static void hub_fire_offset(float o[3]) {
     size_t n = f ? fread(text, 1, sizeof text, f) : 0;
     if (f) fclose(f);
     for (int i = 0; i < 3; i++) {
-        o[i] = settings_text(text, n, key[i], v, sizeof v) && *v ? (float)atof(v) : RING_OFFSET[i];
-        if (o[i] > 200 || o[i] < -200) o[i] = RING_OFFSET[i];
+        off[i] = settings_text(text, n, key[i], v, sizeof v) && *v ? (float)atof(v) : RING_OFFSET[i];
+        if (off[i] > 200 || off[i] < -200) off[i] = RING_OFFSET[i];
     }
-}
-static void *g_ring[RING_POINTS];
-static void ring_release(void **ring) {
-    for (int i = 0; i < RING_POINTS; i++) {
-        if (!ring[i]) continue;
-        ((void (*)(void *))(*(void ***)ring[i])[0x80 / 8])(ring[i]);  // stop
-        ((void (*)(void **))(g_base + 0x2577b0))(&ring[i]);          // our reference
-    }
-}
-static int ring_over(void **ring) {  // effects of the ring that are over
-    int over = 0;
-    for (int i = 0; i < RING_POINTS; i++)
-        over += !ring[i] || *(int *)((char *)ring[i] + 8) <= 1 || (((unsigned long long (*)(char *))(g_base + 0x2330da0))((char *)ring[i] + 0x90) & 0xff);
-    return over;
-}
-static int ring_draw(float off[3], const char *why) {
-    unsigned block = HUB_BLOCK;
-    float local[3] = {SHORE_MSB[0] + off[0], SHORE_MSB[1] + off[1], SHORE_MSB[2] + off[2]}, zero[3] = {0, 0, 0};
-    _Alignas(16) float c[4], o[4];
-    char *mgr = *(char **)(g_base + 0x3c2a098), *extra = *(char **)(g_base + 0x39b5e90);
-    if (!mgr || !extra || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(c, local, &block) ||
-        !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(o, zero, &block))
-        return 0;
-    void *ring[RING_POINTS] = {0};
-    int made = 0;
-    double cs = 1, sn = 0, step_c = 0.96592582628906829, step_s = 0.25881904510252076;  // 15 degrees (24 points)
-    for (int i = 0; i < RING_POINTS; i++) {
-        _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        m[12] = c[0] + RING_RADIUS * (float)cs, m[13] = c[1], m[14] = c[2] + RING_RADIUS * (float)sn;
-        unsigned id = 807011;
-        ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ring[i], &id, extra + 0x10);
-        if (ring[i]) made++, ((void (*)(void **, float *))(g_base + 0xed60c0))(&ring[i], m);
-        double t = cs * step_c - sn * step_s;
-        sn = sn * step_c + cs * step_s, cs = t;
-    }
-    ring_release(g_ring);  // the old ring goes once the new one stands
-    memcpy(g_ring, ring, sizeof ring);
-    float p[3] = {0, 0, 0};
-    char *me = local_player();
-    int have = me && df_chr_pos(me, p);
-    char *e0 = (char *)g_ring[0];
-    logf("hub fire test: ring drawn (%s): %d of %d effects 807011, %.0f m around hub-frame %.1f %.1f %.1f (Shore + %.1f %.1f %.1f) = now %.1f %.1f %.1f; "
-         "hub origin now %.1f %.1f %.1f; us now %s%.1f %.1f %.1f; first effect: references %d, over-test %d", why, made, RING_POINTS, RING_RADIUS,
-         local[0], local[1], local[2], off[0], off[1], off[2], c[0], c[1], c[2], o[0], o[1], o[2], have ? "" : "(none) ", p[0], p[1], p[2],
-         e0 ? *(int *)(e0 + 8) : -1, e0 ? (int)(((unsigned long long (*)(char *))(g_base + 0x2330da0))(e0 + 0x90) & 0xff) : -1);
-    return made > 0;
+    float ms = settings_text(text, n, "hub-fire-renew-ms", v, sizeof v) && *v ? (float)atof(v) : 0;
+    return ms >= 50 && ms <= 30000 ? ms : 0;
 }
 static void hub_fire_frame(int here) {
-    static float off[3], origin[3];
-    static DWORD drawn_at, next_read, next_check, life;
-    static int failed, no_life_test;
+    static float off[3], renew_ms, timer[RING_POINTS];
+    static DWORD next_read, last_tick, kept_at, next_sum;
+    static void *kept;
+    static int kept_r = -9, kept_t = -9, spawns, on;
+    static unsigned rnd = 12345;
     if (!setting(S_HUB_FIRE_TEST)) return;
-    if (here != 1) {  // a load or another map: the ring goes at once, while its world still stands
-        int had = 0;
-        for (int i = 0; i < RING_POINTS; i++) had |= g_ring[i] != NULL;
-        if (had) ring_release(g_ring), logf("hub fire test: %s: ring stopped and released", here == 0 ? "left the hub" : "no character (a load)");
-        drawn_at = 0, failed = 0;
+    if (here != 1) {
+        if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
+        if (on) on = 0, logf("hub fire test: %s: ring off (%d effects spawned)", here == 0 ? "left the hub" : "no character (a load)", spawns);
         return;
     }
     DWORD now = GetTickCount();
-    const char *why = NULL;
-    float o[3];
-    if ((int)(now - next_read) >= 0) {
+    float dt = on ? (now - last_tick) / 1000.0f : 0;
+    last_tick = now;
+    char *pa = *(char **)(g_base + 0x3c13158);
+    float gmin = pa ? *(float *)(pa + 0x338) : -1, gmax = pa ? *(float *)(pa + 0x33c) : -1;
+    int game_ok = gmin >= 0.05f && gmax >= gmin && gmax <= 30;
+    if (!on || (int)(now - next_read) >= 0) {
+        float o[3], r = hub_fire_read(o);
         next_read = now + 2000;
-        hub_fire_offset(o);
-        if (drawn_at && memcmp(o, off, sizeof o)) why = "the offset changed";
-        unsigned block = HUB_BLOCK;
-        float zero[3] = {0, 0, 0};
-        _Alignas(16) float org[4];
-        if (drawn_at && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(org, zero, &block)) {
-            float dx = org[0] - origin[0], dy = org[1] - origin[1], dz = org[2] - origin[2];
-            if (!why && dx * dx + dy * dy + dz * dz > 1) why = "the hub's origin in the world frame moved";
+        if (!on || memcmp(o, off, sizeof o) || r != renew_ms) {
+            memcpy(off, o, sizeof off), renew_ms = r;
+            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point; renewal %s (play area +0x338 %.3f +0x33c %.3f)",
+                 on ? "settings changed" : "ring on", off[0], off[1], off[2], r ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)",
+                 gmin, gmax);
         }
-    } else memcpy(o, off, sizeof o);
-    if (!drawn_at) why = "in the hub", hub_fire_offset(o);
-    if (!why && !no_life_test && (int)(now - next_check) >= 0) {
-        next_check = now + 500;
-        int over = ring_over(g_ring);
-        if (over >= RING_POINTS / 2 && now - drawn_at < 1500) {  // "over" at once: the test does not tell; no renewals on it
-            no_life_test = 1;
-            logf("hub fire test: %d of %d effects read as over %lu ms after the draw: the over-test does not hold, no renewals by it", over,
-                 RING_POINTS, now - drawn_at);
-        } else if (over >= RING_POINTS / 2) {
-            if (!life) life = now - drawn_at, logf("hub fire test: %d of %d effects over %lu ms after the draw: lifetime measured", over, RING_POINTS, life);
-            why = "the ring ran out";
-        } else if (life > 3000 && now - drawn_at > life - 1000) why = "renewed 1 s before its lifetime";
+        if (!on) on = 1, spawns = 0, memset(timer, 0, sizeof timer);
     }
-    if (!why || (failed && (int)(now - next_check) < 0)) return;
-    memcpy(off, o, sizeof off);
-    if (ring_draw(off, why)) {
-        drawn_at = now, failed = 0;
-        unsigned block = HUB_BLOCK;
-        float zero[3] = {0, 0, 0};
-        _Alignas(16) float org[4];
-        if (((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(org, zero, &block)) memcpy(origin, org, sizeof origin);
-    } else {
-        if (!failed++) logf("hub fire test: no ring: effect manager or the hub block (0x140631530) not there yet; tried again every 2 s");
-        next_check = now + 2000;
+    if (kept) {  // the measurement effect
+        int r = *(int *)((char *)kept + 8), t = (int)(((unsigned long long (*)(char *))(g_base + 0x2330da0))((char *)kept + 0x90) & 0xff);
+        if (r != kept_r || t != kept_t)
+            logf("hub fire test: kept effect %lu ms after its spawn: references %d, over-test %d", now - kept_at, r, t), kept_r = r, kept_t = t;
+    }
+    unsigned block = HUB_BLOCK;
+    float local[3] = {SHORE_MSB[0] + off[0], SHORE_MSB[1] + off[1], SHORE_MSB[2] + off[2]};
+    _Alignas(16) float c[4];
+    char *mgr = *(char **)(g_base + 0x3c2a098), *extra = *(char **)(g_base + 0x39b5e90);
+    if (!mgr || !extra || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(c, local, &block)) return;
+    double cs = 1, sn = 0, step_c = 0.96592582628906829, step_s = 0.25881904510252076;  // 15 degrees (24 points)
+    for (int i = 0; i < RING_POINTS; i++) {
+        if ((timer[i] -= dt) < 0) {
+            rnd = rnd * 1103515245u + 12345u;
+            float u = (rnd >> 8 & 0xffff) / 65535.0f;
+            timer[i] = renew_ms ? renew_ms / 1000 : game_ok ? gmin + (gmax - gmin) * u : 2.0f;
+            _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            m[12] = c[0] + RING_RADIUS * (float)cs, m[13] = c[1], m[14] = c[2] + RING_RADIUS * (float)sn;
+            void *ref = NULL;
+            unsigned id = 807011;
+            ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
+            if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++;
+            if (i == 0 && ref) {  // segment 0: keep the newest for the measurement
+                if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
+                kept = ref, kept_at = now, kept_r = kept_t = -9;
+            } else ((void (*)(void **))(g_base + 0x2577b0))(&ref);
+        }
+        double t = cs * step_c - sn * step_s;
+        sn = sn * step_c + cs * step_s, cs = t;
+    }
+    if ((int)(now - next_sum) >= 0) {
+        next_sum = now + 30000;
+        float p[3] = {0, 0, 0};
+        char *me = local_player();
+        int have = me && df_chr_pos(me, p);
+        logf("hub fire test: %d effects spawned so far; centre hub-frame %.1f %.1f %.1f = now %.1f %.1f %.1f; us now %s%.1f %.1f %.1f", spawns, local[0],
+             local[1], local[2], c[0], c[1], c[2], have ? "" : "(none) ", p[0], p[1], p[2]);
     }
 }
 
