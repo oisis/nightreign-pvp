@@ -18,7 +18,8 @@ static const char *const SETTING_NAMES[SETTINGS_COUNT] = {"loot-test",
                                                           "hub-host", "hub-join", "hub-duel", "hub-fire-test"};
 // Settings whose value is free text (not true / false or a number): read with settings_text, skipped by settings_parse.
 // voice-mute: players never heard, Steam names or 17-digit Steam ids, separated by commas.
-static const char *const SETTING_TEXT[] = {"voice-mute"};
+// hub-fire-dx / hub-fire-dz: the hub fire ring's offset from the Shore point in metres (signed, the hub map's own x / z).
+static const char *const SETTING_TEXT[] = {"voice-mute", "hub-fire-dx", "hub-fire-dz"};
 // Keys of settings that became fixed behaviour or were dropped; old files may still have them: skipped silently.
 // (no-rain: decision 27, the rain outside the circle never does damage. two-regions, map-test-control, map-region,
 // map-pair-a / -b: every map is a Mountaintop + Rotted Woods map now (decision 35). no-circle: to be redone. ally: the

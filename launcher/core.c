@@ -1307,8 +1307,9 @@ void core_save_voice(const core_voice *v) {
     write_file(path, (const u8 *)text, (size_t)n);
 }
 static int read_settings(void) {
-    char path[1300], on[200] = "", mute[256] = "";
+    char path[1300], path0[1300], on[200] = "", mute[256] = "";
     snprintf(path, sizeof path, "%s" SEP "test-settings.toml", g_app);
+    snprintf(path0, sizeof path0, "%s", path);
     int found = load_settings(path, g_set);
     {  // voice-mute is free text: from test-settings.toml, unless the window's voice settings exist
         buf t = read_file(path);
@@ -1335,6 +1336,13 @@ static int read_settings(void) {
         if (setting_is_number(i)) fprintf(f, "%s = %d\n", SETTING_NAMES[i], g_set[i]);
         else fprintf(f, "%s = %s\n", SETTING_NAMES[i], g_set[i] ? "true" : "false");
     fprintf(f, "voice-mute = %s\n", mute);
+    {  // the other free-text settings go through as they are (hub-fire-dx / -dz: signed numbers)
+        buf t = read_file(path0);
+        char val[64];
+        for (size_t i = 1; t.p && i < sizeof SETTING_TEXT / sizeof *SETTING_TEXT; i++)
+            if (settings_text((const char *)t.p, t.n, SETTING_TEXT[i], val, sizeof val)) fprintf(f, "%s = %s\n", SETTING_TEXT[i], val);
+        free(t.p);
+    }
     fclose(f);
     return 1;
 }

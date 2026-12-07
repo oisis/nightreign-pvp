@@ -130,34 +130,76 @@ static void hub_join_frame(int here) {
 
 // Fire ring probe. The game's border segment (0x140694580, at 0x14069517a): 0x140edce20(effect manager *(0x143c2a098),
 // &ref, &id (u32 807011), *(0x1439b5e90) + 0x10) creates the effect into ref; 0x140ed60c0(&ref, 4x4 float matrix, rows,
-// translation in [12..14], [15] = 1) places it; the game then drops its reference (0x1402577b0(&ref)). The same here,
-// identity rotation, at RING_POINTS points RING_RADIUS m around the Shore point (the point manager's position, the frame
-// the player's setter takes). Drawn when we stand within RING_NEAR m of the point, up to RING_DRAWS times RING_GAP_MS
-// apart per hub visit, so the log and the screen show whether the effects stay (looping) or end by themselves.
+// translation in [12..14], [15] = 1) places it; the game then drops its reference (0x1402577b0(&ref)).
+// Coordinates (run of 0.3.6-dev.86: the point read 24.0 -8.4 -35.1, then -99.1 in z, then -24.0 / 12.9, while the
+// player's numbers jumped the same way): the frame the point getter, the player's getter and the effects use moves with
+// the player. 0x140631740(out, world, &block) / 0x140631530(out, local, &block) convert between it and a block's own
+// (MSB) frame; for a block that is neither a field tile nor a small map (the hub) they subtract / add the block's origin
+// in the current frame (0x140683000 block, 0x140677d00 origin). So the centre is fixed in the hub's own frame: the Shore
+// point's MSB position plus hub-fire-dx / hub-fire-dz (metres, signed, the hub's x / z), turned into the current frame
+// at the moment of the draw. Which way is south in the hub's frame is not established from code (the notes assume +z
+// north from the tile numbering), hence the two settings. They are read again from the DLL's test-settings.toml every
+// 2 s while we stand in range, and a changed offset draws a new ring (at most RING_DRAWS per hub visit), so the owner
+// can tune it in one run. Persistence: our own reference to one effect of each ring is kept and its reference count
+// (+8) logged every 5 s (the manager holds the other: 2 while the effect lives, 1 once the manager let it go).
 #define RING_POINTS 24
 #define RING_RADIUS 16.0f
-#define RING_NEAR   40.0f
-#define RING_DRAWS  3
-#define RING_GAP_MS 20000
+#define RING_NEAR   60.0f
+#define RING_DRAWS  8
+static const float SHORE_MSB[3] = {24.0f, -8.4f, -35.1f};  // MSB of m10_00_00_00, region 10002208 (analysis/16)
+static void hub_fire_offset(float *dx, float *dz) {
+    char path[MAX_PATH], text[4096], v[64];
+    next_to_dll(path, sizeof path, "test-settings.toml");
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(text, 1, sizeof text, f) : 0;
+    if (f) fclose(f);
+    *dx = settings_text(text, n, "hub-fire-dx", v, sizeof v) ? (float)atof(v) : 0;
+    *dz = settings_text(text, n, "hub-fire-dz", v, sizeof v) ? (float)atof(v) : 0;
+    if (*dx > 200 || *dx < -200) *dx = 0;
+    if (*dz > 200 || *dz < -200) *dz = 0;
+}
 static void hub_fire_frame(int here) {
     static int draws, told;
-    static DWORD next;
+    static float drawn_dx, drawn_dz;
+    static DWORD next_read, next_ref;
+    static void *kept[RING_DRAWS];
     if (!setting(S_HUB_FIRE_TEST)) return;
-    if (here == 0) draws = told = 0, next = 0;  // a new hub visit draws again
-    if (here != 1 || draws >= RING_DRAWS || (int)(GetTickCount() - next) < 0) return;
-    char *pm = *(char **)(g_base + 0x3c11848), *me = local_player();
-    char **pt = pm && df_point_known(HUB_SHORE) ? ((char **(*)(char *, unsigned))(g_base + 0x5fc6f0))(pm, HUB_SHORE) : NULL;
-    if (!pt || IsBadReadPtr(pt, 8) || IsBadReadPtr(*(void **)pt, 0x28)) {
-        if (!told++) logf("hub fire test: Shore point %d not in the point manager: no ring", HUB_SHORE);
+    if (here == 0) {  // left the hub: our kept references go, a new visit draws again
+        for (int i = 0; i < RING_DRAWS; i++) if (kept[i]) ((void (*)(void **))(g_base + 0x2577b0))(&kept[i]);
+        draws = told = 0;
         return;
     }
-    _Alignas(16) float c[4], p[3];
-    ((void (*)(char **, float *))(*(void ***)pt)[0x18 / 8])(pt, c);
+    if (here != 1) return;
+    DWORD now = GetTickCount();
+    if (draws && (int)(now - next_ref) >= 0) {
+        next_ref = now + 5000;
+        char line[200];
+        int at = 0;
+        for (int i = 0; i < draws && at < 180; i++)
+            at += snprintf(line + at, sizeof line - at, " %d", kept[i] && !IsBadReadPtr((char *)kept[i] + 8, 4) ? *(int *)((char *)kept[i] + 8) : -1);
+        static char last[200];
+        if (strcmp(line, last)) snprintf(last, sizeof last, "%s", line), logf("hub fire test: reference counts of one effect per ring:%s", line);
+    }
+    if (draws >= RING_DRAWS || (int)(now - next_read) < 0) return;
+    next_read = now + 2000;
+    float dx, dz;
+    hub_fire_offset(&dx, &dz);
+    if (draws && dx == drawn_dx && dz == drawn_dz) return;
+    unsigned block = HUB_BLOCK;
+    float local[3] = {SHORE_MSB[0] + dx, SHORE_MSB[1], SHORE_MSB[2] + dz}, shore[3] = {SHORE_MSB[0], SHORE_MSB[1], SHORE_MSB[2]};
+    _Alignas(16) float c[4], s[4], p[3], pl[4] = {0, 0, 0, 0};
+    char *me = local_player();
     if (!me || !df_chr_pos(me, p)) return;
-    float dx = p[0] - c[0], dz = p[2] - c[2];
-    if (dx * dx + dz * dz > RING_NEAR * RING_NEAR) {
-        if (told < 2) told = 2, logf("hub fire test: Shore point at %.1f %.1f %.1f; we are %.0f m away: drawn within %.0f m", c[0], c[1], c[2],
-                                     __builtin_sqrtf(dx * dx + dz * dz), RING_NEAR);
+    if (!((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(c, local, &block) ||
+        !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(s, shore, &block)) {
+        if (!told++) logf("hub fire test: block %08x not loaded (0x140631530 failed): no ring", HUB_BLOCK);
+        return;
+    }
+    float w[4] = {p[0], p[1], p[2], 0};
+    int have_pl = ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(pl, w, &block);
+    float ex = p[0] - c[0], ez = p[2] - c[2];
+    if (ex * ex + ez * ez > RING_NEAR * RING_NEAR) {
+        if (told < 2) told = 2, logf("hub fire test: ring centre %.0f m away: drawn within %.0f m", __builtin_sqrtf(ex * ex + ez * ez), RING_NEAR);
         return;
     }
     char *mgr = *(char **)(g_base + 0x3c2a098), *extra = *(char **)(g_base + 0x39b5e90);
@@ -165,10 +207,12 @@ static void hub_fire_frame(int here) {
         draws = RING_DRAWS;
         return (void)logf("hub fire test: effect manager %p / allocator %p missing: no ring", (void *)mgr, (void *)extra);
     }
-    next = GetTickCount() + RING_GAP_MS;
-    draws++;
+    // the Shore point as the point manager gives it, for comparison with our converted one
+    char *pm = *(char **)(g_base + 0x3c11848);
+    char **pt = pm && df_point_known(HUB_SHORE) ? ((char **(*)(char *, unsigned))(g_base + 0x5fc6f0))(pm, HUB_SHORE) : NULL;
+    _Alignas(16) float q[4] = {0, 0, 0, 0};
+    if (pt && !IsBadReadPtr(pt, 8) && !IsBadReadPtr(*(void **)pt, 0x28)) ((void (*)(char **, float *))(*(void ***)pt)[0x18 / 8])(pt, q);
     int made = 0;
-    void *first = NULL;
     double cs = 1, sn = 0, step_c = 0.96592582628906829, step_s = 0.25881904510252076;  // 15 degrees (24 points)
     for (int i = 0; i < RING_POINTS; i++) {
         _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -178,15 +222,20 @@ static void hub_fire_frame(int here) {
         ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
         if (ref) {
             made++;
-            if (!first) first = ref;
             ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m);
         }
-        ((void (*)(void **))(g_base + 0x2577b0))(&ref);
+        if (i == 0 && ref) kept[draws] = ref;  // ours: dropped when we leave the hub
+        else ((void (*)(void **))(g_base + 0x2577b0))(&ref);
         double t = cs * step_c - sn * step_s;
         sn = sn * step_c + cs * step_s, cs = t;
     }
-    logf("hub fire test: draw %d of %d: effect 807011 at %d points, %.0f m around %.1f %.1f %.1f (we are %.1f m from the centre): %d created "
-         "(first %p)", draws, RING_DRAWS, RING_POINTS, RING_RADIUS, c[0], c[1], c[2], __builtin_sqrtf(dx * dx + dz * dz), made, first);
+    draws++;
+    drawn_dx = dx, drawn_dz = dz;
+    logf("hub fire test: ring %d of %d: effect 807011 at %d points, %.0f m around hub-frame %.1f %.1f %.1f (Shore + dx %.1f dz %.1f) = now %.1f %.1f "
+         "%.1f; Shore now %.1f %.1f %.1f (point manager %.1f %.1f %.1f), hub origin now %.1f %.1f %.1f; us now %.1f %.1f %.1f, hub-frame %s%.1f %.1f "
+         "%.1f, %.1f m from the centre: %d created", draws, RING_DRAWS, RING_POINTS, RING_RADIUS, local[0], local[1], local[2], dx, dz, c[0], c[1],
+         c[2], s[0], s[1], s[2], q[0], q[1], q[2], s[0] - shore[0], s[1] - shore[1], s[2] - shore[2], p[0], p[1], p[2], have_pl ? "" : "(failed) ",
+         pl[0], pl[1], pl[2], __builtin_sqrtf(ex * ex + ez * ez), made);
 }
 
 static void hub_frame(int step) {
