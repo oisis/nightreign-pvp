@@ -362,8 +362,9 @@ static void df_repass(const char *why) {
 // SmallBaseAndSpotAttachPoint +0x14 entity), through 2004[41]'s path 0x1405f1a00(&10000, &entity, 1). Measured
 // (deck-run64): returns 1, the character stands on the ground at the point's height in the final circle's tile.
 // Params in memory: repository [0x143c28880], 0x140e9e680(rep, index, 0) -> +0x80 -> +0x80 = the param file
-// (+0x10 offset of the type name, rows from +0x40: id, +8 data offset).
-static char *df_param(const char *type) {
+// (+0x10 offset of the type name, rows from +0x40: id, +8 data offset). Two params can share a type name
+// (ShopLineupParam and ShopLineupParam_Recipe: SHOP_LINEUP_PARAM); row >= 0 takes the one that has that row.
+static char *df_param_with(const char *type, int row) {
     char *rep = *(char **)(g_base + 0x3c28880);
     for (int i = 0; rep && i < 0xfe; i++) {
         char *t = ((char *(*)(char *, int, unsigned))(g_base + 0xe9e680))(rep, i, 0);
@@ -371,10 +372,12 @@ static char *df_param(const char *type) {
         char *f = a && !IsBadReadPtr(a + 0x80, 8) ? *(char **)(a + 0x80) : NULL;
         if (!f || IsBadReadPtr(f, 0x40)) continue;
         unsigned long long so = *(unsigned long long *)(f + 0x10);
-        if (so < 0x4000000 && !IsBadReadPtr(f + so, 40) && !strncmp(f + so, type, strlen(type) + 1)) return f;
+        if (so < 0x4000000 && !IsBadReadPtr(f + so, 40) && !strncmp(f + so, type, strlen(type) + 1) && (row < 0 || df_param_row(f, row)))
+            return f;
     }
     return NULL;
 }
+static char *df_param(const char *type) { return df_param_with(type, -1); }
 static char *df_param_row(char *f, int id) {
     int n = f ? *(unsigned short *)(f + 0xa) : 0, lo = 0, hi = n - 1;
     while (lo <= hi) {

@@ -39,7 +39,7 @@ typedef uint64_t u64;
 typedef struct { u8 *p; size_t n; } buf;
 
 #define TEXT_TARGET_FMG "\\CL_MenuText.fmg"
-#define BUILD_FORMAT 51
+#define BUILD_FORMAT 52
 #define BOSS_DEATHS_MIN 100  // the game (1.3.3) has 158 such flags; fewer = its event scripts changed
 
 static const char *LANGS[] = {"araae", "deude", "engus", "frafr", "itait", "jpnjp", "korkr", "polpl",
@@ -1123,6 +1123,106 @@ static int day_flow_rows(buf *sp, buf *goods, buf *shop) {
     if (replaced != 2) return free(b.p), free(g.p), 0;
     free(sp->p), free(goods->p);
     *sp = b, *goods = g;
+    return 1;
+}
+
+// Copy of the param with n rows of the given ids (strictly increasing, none already in p) merged in id order; each new
+// row is a copy of tmpl with its own id written at +id_at. Unlike param_insert_range the param's ids may repeat (a
+// table param: AttachEffectTableParam keeps a table's entries as rows of one id). Empty buf if p is not a plain param.
+static buf param_insert_ids(buf p, const int *ids, u32 n, const u8 *tmpl, u64 size, u32 id_at) {
+    buf out = {0};
+    if (n == 0 || p.n < 0x40 + 48 || !(p.p[0x2D] & 4)) return out;
+    u32 strings_off = rd32(p.p), count = rd16(p.p + 0x0A);
+    u64 data_start = rd64(p.p + 0x48);
+    if (count < 2 || count + n > 0xffff || rd64(p.p + 0x40 + 24 + 8) - data_start != size || data_start != 0x40 + (u64)count * 24 ||
+        strings_off != data_start + count * size || strings_off > p.n || id_at + 4 > size) return out;
+    u64 shift = (24 + size) * n, new_start = data_start + 24 * (u64)n;
+    out.n = p.n + shift;
+    out.p = xalloc(out.n);
+    memcpy(out.p, p.p, 0x40);
+    wr32(out.p, (u32)(strings_off + shift));
+    wr16(out.p + 0x0A, count + n);
+    wr64(out.p + 0x10, rd64(p.p + 0x10) + shift);
+    wr64(out.p + 0x30, new_start);
+    u32 i = 0, k = 0;
+    for (u32 j = 0; j < count + n; j++) {
+        const u8 *d = i < count ? p.p + 0x40 + i * 24 : NULL;
+        u8 *e = out.p + 0x40 + j * 24, *data = out.p + new_start + j * size;
+        if (d && rd64(d + 8) != data_start + i * size) return free(out.p), (buf){0};
+        if (d && k < n && (int)rd32(d) == ids[k]) return free(out.p), (buf){0};  // the id is taken
+        if (k < n && (!d || ids[k] < (int)rd32(d))) {
+            if (k && ids[k] <= ids[k - 1]) return free(out.p), (buf){0};
+            const u8 *nb = d ? d : p.p + 0x40 + (count - 1) * 24;  // the name offset: the next row's (or the last's)
+            wr32(e, (u32)ids[k]), wr32(e + 4, 0), wr64(e + 8, new_start + j * size), wr64(e + 16, rd64(nb + 16) + shift);
+            memcpy(data, tmpl, size);
+            wr32(data + id_at, (u32)ids[k++]);
+        } else {
+            wr32(e, rd32(d)), wr32(e + 4, 0), wr64(e + 8, new_start + j * size), wr64(e + 16, rd64(d + 16) + shift);
+            memcpy(data, p.p + rd64(d + 8), size);
+            i++;
+        }
+    }
+    memcpy(out.p + strings_off + shift, p.p + strings_off, p.n - strings_off);
+    return out;
+}
+
+// Weapon skill variants at the field merchant (owner, 2026-12-07; analysis 15 §5; DLL: aow_shop.h). Reserved rows the
+// DLL rewrites in memory from the weapon the player holds; nothing here is visible as built:
+// - ShopLineupParam (0x40): AOW_ROWS rows from AOW_SHOP_FIRST (t800006000 opens 3000-3499) and the same from
+//   AOW_SHOP_FIRST + 500 (3500-3999, its range while flag 7800 is on; the game's 3007 / 3507 pair the same way), copies
+//   of the game's 3100 (equipType +0x1b 6 = EquipParamCustomWeapon): +0x04 equipId AOW_CW_FIRST + k, +0x08 price
+//   AOW_PRICE, +0x10 stock flag 0, +0x14 release AOW_HIDDEN_FLAG, +0x18 sellQuantity -1, +0x38 the order (the game's
+//   rows count 1, 2, 3 there).
+// - AOW_HIDDEN_FLAG: in block 50 (50000-50999), which the game never lays out (fixed blocks 0-9 and 60-99, small maps
+//   from 12000; analysis 08 §1), so it reads 0 and a write is dropped; no script names a flag there (flags.tsv).
+// - EquipParamCustomWeapon (0x30): AOW_ROWS rows from AOW_CW_FIRST, copies of 3100's recipe (501000).
+// - AttachEffectTableParam (0x0c: +0 unknown_0, +4 attachEffectId, +8 chanceWeight, +0xa chanceWeight_dlc): a one-entry
+//   table of id = the passive's own id for every AttachEffectParam row whose id no table has yet (1.3.3: 1850 of 2079;
+//   the game's 227 tables of that id are already one-entry tables of that passive), entry as the merchant's own
+//   one-entry tables (unknown_0 1, weight 100, dlc -1). So the DLL finds a passive's table by the passive's id. Ids 0
+//   and 999999999 (the param's first and last rows, placeholders) are left out.
+#define AOW_ROWS        56          // the most skills one weapon's table has (1.3.3: 56)
+#define AOW_SHOP_FIRST  3400
+#define AOW_CW_FIRST    90071800
+#define AOW_PRICE       5000        // ponytail: a temporary price (owner, 2026-12-07)
+#define AOW_HIDDEN_FLAG 50000
+#define CW_PARAM        "\\EquipParamCustomWeapon.param"
+#define AET_PARAM       "\\AttachEffectTableParam.param"
+#define AE_PARAM        "\\AttachEffectParam.param"
+static int g_aow_tables;  // AttachEffectTableParam rows added (for the build log)
+static int aow_rows(buf *shop, buf *cw, buf *aet, buf ae) {
+    u8 *row = NULL, *tmpl = NULL;
+    for (u32 k = 0; k < rd16(shop->p + 0x0A); k++)
+        if (rd32(shop->p + 0x40 + k * 24) == 3100) tmpl = shop->p + rd64(shop->p + 0x40 + k * 24 + 8);
+    if (!tmpl || tmpl[0x1b] != 6) return 0;
+    int recipe = (int)rd32(tmpl + 4);
+    buf s1 = param_insert_range(*shop, 3100, AOW_SHOP_FIRST, AOW_ROWS, 0x40, &row);
+    if (!s1.p) return 0;
+    for (int k = 0; k < AOW_ROWS; k++, row += 0x40)
+        wr32(row + 4, AOW_CW_FIRST + k), wr32(row + 8, AOW_PRICE), wr32(row + 0x10, 0), wr32(row + 0x14, AOW_HIDDEN_FLAG),
+            wr16(row + 0x18, 0xffff), wr16(row + 0x38, k + 1);
+    buf s2 = param_insert_range(s1, AOW_SHOP_FIRST, AOW_SHOP_FIRST + 500, AOW_ROWS, 0x40, &row);
+    free(s1.p);
+    if (!s2.p) return 0;
+    for (int k = 0; k < AOW_ROWS; k++, row += 0x40) wr32(row + 4, AOW_CW_FIRST + k), wr16(row + 0x38, k + 1);
+    buf c = param_insert_range(*cw, recipe, AOW_CW_FIRST, AOW_ROWS, 0x30, &row);
+    if (!c.p) return free(s2.p), 0;
+    // passives without a table of their own id
+    u32 n_ae = rd16(ae.p + 0x0A), n_t = rd16(aet->p + 0x0A), n = 0;
+    int *ids = xalloc((size_t)n_ae * sizeof *ids);
+    for (u32 i = 0, t = 0; i < n_ae; i++) {
+        int id = (int)rd32(ae.p + 0x40 + i * 24);
+        if (id <= 0 || id == 999999999) continue;
+        while (t < n_t && (int)rd32(aet->p + 0x40 + t * 24) < id) t++;
+        if (t == n_t || (int)rd32(aet->p + 0x40 + t * 24) != id) ids[n++] = id;
+    }
+    static const u8 entry[12] = {1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0xff, 0xff};
+    buf a = param_insert_ids(*aet, ids, n, entry, 12, 4);
+    free(ids);
+    if (!a.p) return free(s2.p), free(c.p), 0;
+    g_aow_tables = (int)n;
+    free(shop->p), free(cw->p), free(aet->p);
+    *shop = s2, *cw = c, *aet = a;
     return 1;
 }
 // PlayerCommonParam row 0: +0xe item slots at the start (4), +0xf the most pouches can reach (8); the count is
@@ -2241,8 +2341,8 @@ static int build_regulation(const char *game_dir) {
     if (memcmp(dcx, "DCX", 3) || memcmp(dcx + 0x28, "ZSTD", 4) || csize > enc.n - 16 - 0x4C)
         return free(enc.p), logf_("regulation.bin is not in the expected format"), 0;
     buf bundle = {xalloc((size_t)usize + (1 << 17)), usize};
-    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0};
-    int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
+    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
+    int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, cw_index = -1, aet_index = -1, ae_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
     buf variation = {0};
     u8 *team_row = NULL, *ally_row = NULL;
     if (nr_zstd_decompress(dcx + 0x4C, csize, bundle.p, (size_t)usize + (1 << 17)) != usize) {
@@ -2267,6 +2367,10 @@ static int build_regulation(const char *game_dir) {
                !day_flow_rows(&speffect2, &goods, &shop) || bnd4_find(bundle, "\\PlayerCommonParam.param") < 0 ||
                !player_common_slots(bnd4_file(bundle, bnd4_find(bundle, "\\PlayerCommonParam.param")))) {
         logf_("The game's goods, shop or SpEffect params look different than expected (day flow rows). The game may have been updated; the mod needs an update too.");
+    } else if ((cw_index = bnd4_find(bundle, CW_PARAM)) < 0 || (aet_index = bnd4_find(bundle, AET_PARAM)) < 0 ||
+               (ae_index = bnd4_find(bundle, AE_PARAM)) < 0 || !(cw = bnd4_copy(bnd4_file(bundle, cw_index))).p ||
+               !(aet = bnd4_copy(bnd4_file(bundle, aet_index))).p || !aow_rows(&shop, &cw, &aet, bnd4_file(bundle, ae_index))) {
+        logf_("The game's shop, custom weapon or passive table params look different than expected (weapon skill rows). The game may have been updated; the mod needs an update too.");
     } else if ((var_index = bnd4_find(bundle, "\\SmallBaseMapVariationParam.param")) < 0 ||
                !(variation = camp_variation_rows(bnd4_file(bundle, var_index))).p) {
         logf_("The game's SmallBaseMapVariationParam looks different than expected. The game may have been updated; the mod needs an update too.");
@@ -2299,6 +2403,11 @@ static int build_regulation(const char *game_dir) {
         cur = bnd4_replace(patched, goods_index, goods), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, shop_index, shop), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, var_index, variation), free(patched.p), patched = cur;
+        cur = bnd4_replace(patched, cw_index, cw), free(patched.p), patched = cur;
+        cur = bnd4_replace(patched, aet_index, aet), free(patched.p), patched = cur;
+        logf_("Weapon skill variants: %d hidden rows at the field merchant (%d-%d, %d-%d), recipes %d-%d, %d passive tables added",
+              AOW_ROWS, AOW_SHOP_FIRST, AOW_SHOP_FIRST + AOW_ROWS - 1, AOW_SHOP_FIRST + 500, AOW_SHOP_FIRST + 500 + AOW_ROWS - 1,
+              AOW_CW_FIRST, AOW_CW_FIRST + AOW_ROWS - 1, g_aow_tables);
         logf_("Day flow: item %d at the field merchant (rows 3007 / 3507 instead of the Small Pouch, %d runes), 8 item slots from the start, %d enemy tiers", CHALLENGE_GOODS, CHALLENGE_PRICE, TIER_COUNT);
         for (int t = 0; t < 4; t++)
             if (maps[t].p) cur = bnd4_replace(patched, map_index[t], maps[t]), free(patched.p), patched = cur;
@@ -2316,7 +2425,7 @@ static int build_regulation(const char *game_dir) {
         free(out.p);
     }
     free(enc.p); free(bundle.p); free(param1.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
-    free(goods.p); free(shop.p); free(variation.p);
+    free(goods.p); free(shop.p); free(variation.p); free(cw.p); free(aet.p);
     for (int t = 0; t < 4; t++) free(maps[t].p);
     return ok;
 }
@@ -4165,6 +4274,20 @@ int core_selftest(void) {
         }
         if (!good) { ok = 0; logf_("selftest: param row insertion failed"); }
         free(q.p);
+        // a table param (ids 1, 5, 5; row data = id): insert 0, 7, 10 with the id at +4 of an 8-byte template; a taken id fails
+        wr32(pp + 0x40 + 48, 5), wr32(pp + 0x40 + 3 * 24 + 16, 5);
+        static const u8 t8[8] = {7, 7, 7, 7, 0, 0, 0, 0};
+        static const int add[] = {0, 7, 10}, taken[] = {5};
+        buf r = param_insert_ids(src, add, 3, t8, 8, 4), bad = param_insert_ids(src, taken, 1, t8, 8, 4);
+        good = r.p && !bad.p && rd16(r.p + 0x0A) == 6;
+        for (u32 i = 0; good && i < 6; i++) {
+            static const u32 ids[] = {0, 1, 5, 5, 7, 10}, data[] = {0, 1, 5, 5, 7, 10};
+            const u8 *row = r.p + rd64(r.p + 0x40 + i * 24 + 8);
+            good = rd32(r.p + 0x40 + i * 24) == ids[i] && (i == 0 || i == 4 || i == 5 ? rd32(row + 4) == data[i] && row[0] == 7
+                                                                                     : rd32(row) == data[i]);
+        }
+        if (!good) { ok = 0; logf_("selftest: table param row insertion failed"); }
+        free(r.p);
     }
     {  // boss deaths from an event script: 9005810's first and 90015006's third parameter, others ignored, no repeats
         static u8 ev[0x200];

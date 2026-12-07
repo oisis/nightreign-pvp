@@ -7041,6 +7041,7 @@ static void host_expedition(int step) {
 #include "overlay.h"
 #include "capacity.h"
 #include "day_flow.h"
+#include "aow_shop.h"
 #include "voice.h"
 // Counts for the overlay (counts only: no names, no ids): our lobbies of our version, by the phase the host publishes.
 // In the hub (the local player's map block 0x0a......, m10 the Roundtable Hold) at most every 30 s through its own
@@ -7616,6 +7617,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     if (g_in_exped) tile_log_frame();
     df_sb_registry_frame(g_in_exped);
     day_flow_frame(g_in_exped);
+    aow_shop_frame(g_in_exped);
     {  // a joiner's clock as the host's (owner, 2026-11-22): the same hold at 18:00 and jump to 23:00, from the host's day
        // and challenge as the joiner has taken them (df_state_sync, df_lobby_watch); the host's runs in host_expedition
         static int joined_was;
