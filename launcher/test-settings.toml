@@ -13,9 +13,10 @@ slot-test = false         # test: new session members take the highest free play
 hub-host = false          # test, hub join measurement (host machine): a session in the Roundtable Hold that a hub-join player can join
 hub-join = false          # test, hub join measurement (joining machine): Invasion joins a hub-host's session in its Roundtable Hold, put on the Shore
 hub-duel = false          # test, with hub-join: the joiner is hostile (red, team 16) in the host's Roundtable Hold
-hub-fire-test = false     # test: a ring of the fire-ring border effect (24 points, 16 m) around the Shore when you stand within 60 m
-hub-fire-dx = 0           # test, with hub-fire-test: the ring's centre moved from the Shore point by this many metres along the hub's x (signed)
-hub-fire-dz = 0           # the same along the hub's z; both also read again during play from work/native/test-settings.toml
+hub-fire-test = false     # test: a ring of the fire-ring border effect (24 points, 16 m) near the Shore, always on in the hub
+# hub-fire-dx = 30        # test, with hub-fire-test: the ring's centre from the Shore point in metres along the hub's x (signed; built in: 30)
+# hub-fire-dy = -10       # the same along y (height; built in: -10)
+# hub-fire-dz = -40       # the same along z (built in: -40); all three are also read again during play from work/native/test-settings.toml
 voice-loopback = false    # test: voice chat plays your own voice back to you (push-to-talk key held), no network
 voice-pad = 0             # voice chat: XInput pad button for push-to-talk, 1..16 = bit 0..15 of the buttons (9 LB, 10 RB, 13 A); 0 = none
 voice-team-pad = 0        # the same for the team key
