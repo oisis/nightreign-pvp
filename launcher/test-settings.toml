@@ -13,6 +13,7 @@ slot-test = false         # test: new session members take the highest free play
 hub-host = false          # test, hub join measurement (host machine): a session in the Roundtable Hold that a hub-join player can join
 hub-join = false          # test, hub join measurement (joining machine): Invasion joins a hub-host's session in its Roundtable Hold, put on the Shore
 hub-duel = false          # test, with hub-join: the joiner is hostile (red, team 16) in the host's Roundtable Hold
+hub-rocks = false         # test: 10 spectator rocks around the hub arena (the hub map gets them; both players need it)
 hub-rock-probe = false    # test, measurement: in the hub, the ground under you and the nearest beach assets of the hub map, logged
 hub-fire-test = false     # test: a ring of the fire-ring border effect (24 points, 16 m) near the Shore, always on in the hub
 # hub-fire-dx = 50        # test, with hub-fire-test: the ring's centre from the Shore point in metres along the hub's x (signed; built in: 50)

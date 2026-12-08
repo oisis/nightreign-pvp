@@ -149,6 +149,8 @@ static void hub_join_frame(int here) {
 #define RING_RADIUS 16.0f
 static const float SHORE_MSB[3] = {24.0f, -8.4f, -35.1f};  // MSB of m10_00_00_00, region 10002208 (analysis/16)
 static const float RING_OFFSET[3] = {50.0f, -8.5f, -35.0f};  // the owner's after the dev.89 run (dx, dy, dz)
+#define RING_CENTRE_X (24.0f + 50.0f)  // the built-in centre in the hub frame (the launcher's ROCK_CX / ROCK_CZ)
+#define RING_CENTRE_Z (-35.1f - 35.0f)
 // Ground (owner, dev.89: the ground slopes, the south edge 2 m too high, the north 1 m too low). The game's border puts
 // each flame on the ground with a ray straight down per segment (0x140695099..0x1406950b5): 0x140dac580(physics world
 // *(*(0x143c1e028) + 0x98), u32 *hit (0xffffff when nothing is hit), u32 filter (play area +0x328), float4 *start,
@@ -392,12 +394,69 @@ static void hub_rock_probe(int here) {
         logf("hub rock probe: us hub-frame %.1f %.1f %.1f | no ground within 8 m below (ray hit %08x) | nearest: %s", h[0], h[1], h[2], hit, closest);
 }
 
+// Spectator rocks (hub-rocks): the launcher wrote them into m10_00_00_00 and their names and origins (hub / MSB frame)
+// into hub-rocks.txt next to the DLL. Once per hub visit, 5 s in, the ground ray at each origin (from 15 m above, 30 m
+// down: the first thing hit, the rock's own collision if the copy has one) and 5 m from it towards the arena centre
+// (the sand next to it), in the hub frame, against the written y; the next build corrects the heights from this.
+static void hub_rocks_check(int here) {
+    static DWORD since;
+    static int done;
+    if (!setting(S_HUB_ROCKS)) return;
+    if (here != 1) { since = 0, done = 0; return; }
+    if (!since) since = GetTickCount();
+    if (done || GetTickCount() - since < 5000) return;
+    done = 1;
+    char path[MAX_PATH], text[2048], name[32];
+    next_to_dll(path, sizeof path, "hub-rocks.txt");
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f) fclose(f);
+    text[n] = 0;
+    if (!n) return (void)logf("hub rocks: no hub-rocks.txt next to the DLL (the launcher writes it with hub-rocks)");
+    char *pa = *(char **)(g_base + 0x3c13158), *pw = *(char **)(g_base + 0x3c1e028);
+    pw = pw && !IsBadReadPtr(pw + 0x98, 8) ? *(char **)(pw + 0x98) : NULL;
+    if (!pw) return (void)logf("hub rocks: no physics world, no check");
+    unsigned block = HUB_BLOCK;
+    for (char *line = text; *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        float x, y, z;
+        if (sscanf(line, "%31s %f %f %f", name, &x, &y, &z) == 4) {
+            float gy[2] = {0, 0};
+            unsigned id[2] = {0, 0};
+            int got[2] = {0, 0};
+            for (int k = 0; k < 2; k++) {  // 0: the origin, 1: 5 m towards the centre
+                float dx = RING_CENTRE_X - x, dz = RING_CENTRE_Z - z, len = __builtin_sqrtf(dx * dx + dz * dz);
+                float px = k && len > 0 ? x + 5 * dx / len : x, pz = k && len > 0 ? z + 5 * dz / len : z;
+                _Alignas(16) float local[4] = {px, y + 15, pz, 0}, from[4], by[4] = {0, -30, 0, 0}, at[4], nrm[4], hw[4], hh[4];
+                if (!((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(from, local, &block)) continue;
+                from[3] = 0;
+                unsigned other = 0;
+                id[k] = 0xffffff, at[1] = 1e30f;
+                ((void *(*)(char *, unsigned *, unsigned, float *, float *, float *, float *, unsigned *))(g_base + 0xdac580))(
+                    pw, &id[k], pa ? *(unsigned *)(pa + 0x328) : 0, from, by, at, nrm, &other);
+                if (at[1] < 1e29f) {
+                    hw[0] = at[0], hw[1] = at[1], hw[2] = at[2], hw[3] = 0;
+                    got[k] = ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(hh, hw, &block);
+                    gy[k] = hh[1];
+                }
+            }
+            logf("hub rocks: %s written at %.1f %.1f %.1f | first hit from above at the origin: %s%.1f (%+.1f m, id %08x) | sand 5 m towards the "
+                 "centre: %s%.1f (%+.1f m against the written y, id %08x)", name, x, y, z, got[0] ? "" : "none ", gy[0], gy[0] - y, id[0],
+                 got[1] ? "" : "none ", gy[1], gy[1] - y, id[1]);
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+}
+
 static void hub_frame(int step) {
-    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE)) return;
+    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE) && !setting(S_HUB_ROCKS)) return;
     int here = hub_here();
     hub_host_frame(step, here);
     if (here == 1 || g_hub_hosting || (setting(S_HUB_JOIN) && g_join == 4)) hub_watch(step);
     hub_join_frame(here);
     hub_fire_frame(here);
     hub_rock_probe(here);
+    hub_rocks_check(here);
 }

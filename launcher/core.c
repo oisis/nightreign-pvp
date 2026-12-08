@@ -3973,6 +3973,174 @@ static const u32 FOG_807070[][3] = {
     {0x45b8, 0x3f40c0c1, 0x3f276c8b}, {0x45bc, 0x3f40c0c1, 0x3f4ccccd}, {0x45c4, 0x3f40c0c1, 0x3f051eb8}, {0x45c8, 0x3f40c0c1, 0x3f276c8b},
     {0x45cc, 0x3f40c0c1, 0x3f4ccccd}, {0x45d4, 0x3f40c0c1, 0x3f051eb8}, {0x45d8, 0x3f40c0c1, 0x3f276c8b}, {0x45dc, 0x3f40c0c1, 0x3f4ccccd},
 };
+// --- Spectator rocks around the hub arena (test setting hub-rocks) --------------------------------------------------
+// The hub's map m10_00_00_00 gets ROCK_N more asset parts: copies of the two beach rocks the owner climbed and liked
+// (dev.93 rock probe: rock 2 = AEG574_734_3005, rock 3 = AEG574_206_3003), alternating, every 36 degrees on a ROCK_R m
+// circle around the arena centre (the DLL ring's centre: the Shore point 24.0 -8.4 -35.1 + dx 50, dy -8.5, dz -35, in the
+// map's own frame, which is the MSB's). Each copy is its template's entry with: a new name of the same length
+// (..._8000.., no such part in m10), instance number +0x8 from it, position +0x20, rotation +0x2c, scale +0x38; the model
+// stays (its use count +0x18 goes up), the per-type index +0x10 is set as msb_tile_with does. Entity id: 0 in both templates (msb_parts.tsv). Rotation: AEG574_206 stands nearly upright (x -5.6,
+// z 3.4) and reaches some 4-7 m towards its local +z (the probe), so its Y turns that outwards: yaw = 90 - angle (the
+// angle counter-clockwise from +x, as x = cx + r cos a, z = cz + r sin a); AEG574_734 keeps its X / Z (-74.75 / -160.03)
+// and its Y turns with the position: 54.13 - (angle - ROCK_734_ANGLE), the angle of the original around the centre (how a
+// Y change looks on that tilted rock is for the owner to see). Scale: 206 1.0, 734 1.5. Start angle: the whole degree
+// that keeps the copies farthest (in angle) from the three assets already on that circle. Height: the sand sample of the
+// dev.93 probe nearest to each origin (734 0.3 m lower, as the original sits); the DLL measures the ground at the
+// origins in the game and logs it (hub-rocks.txt, next to the DLL), for the next correction.
+#define ROCK_N 10
+#define ROCK_R 21.0
+#define ROCK_CX 74.0
+#define ROCK_CZ (-70.1)
+#define ROCK_734_ANGLE (-151.92)  // AEG574_734_3005 (48.08, -83.93) around the centre: atan2(-13.83, -25.92)
+static const double ROCK_AVOID[3] = {67.2, 108.9, 250.9};  // AEG574_192_1005, AEG099_065_9008, AEG574_232_3001 around the centre
+static const float ROCK_SAND[][3] = {  // dev.93 rock probe, sand (hits 0100000e / 0100001b) within 45 m of the centre
+    {31.9f, -16.4f, -61.9f},
+    {34.1f, -11.8f, -49.7f},
+    {35.0f, -16.1f, -61.9f},
+    {40.6f, -15.2f, -59.8f},
+    {41.8f, -12.3f, -41.5f},
+    {42.4f, -14.9f, -58.0f},
+    {43.8f, -15.1f, -59.2f},
+    {44.5f, -14.4f, -55.8f},
+    {44.7f, -12.7f, -41.4f},
+    {44.8f, -15.5f, -61.9f},
+    {46.0f, -16.1f, -67.8f},
+    {48.5f, -16.5f, -73.2f},
+    {48.6f, -14.1f, -51.6f},
+    {48.7f, -17.0f, -76.2f},
+    {50.7f, -13.0f, -40.5f},
+    {52.2f, -13.7f, -46.7f},
+    {52.7f, -17.0f, -76.4f},
+    {53.6f, -13.5f, -44.0f},
+    {56.7f, -13.6f, -41.1f},
+    {58.9f, -17.1f, -76.4f},
+    {59.6f, -14.0f, -41.7f},
+    {62.5f, -14.3f, -42.3f},
+    {65.5f, -14.7f, -43.0f},
+    {66.8f, -17.2f, -74.5f},
+    {68.4f, -15.0f, -43.6f},
+    {71.5f, -15.3f, -44.2f},
+    {73.9f, -16.8f, -68.0f},
+    {74.4f, -15.6f, -44.9f},
+    {77.5f, -16.3f, -45.7f},
+    {80.2f, -16.8f, -46.9f},
+    {85.7f, -17.7f, -50.1f},
+};
+static void rock_sincos(double deg, double *s, double *c) {  // no libm in the launcher: Taylor series after reduction
+    double a = deg - 360.0 * (long)(deg / 360.0);
+    if (a > 180) a -= 360;
+    if (a < -180) a += 360;
+    a *= 3.14159265358979323846 / 180;
+    double x2 = a * a, ts = a, tc = 1;
+    *s = 0, *c = 0;
+    for (int k = 1; k < 40; k += 2) *s += ts, ts *= -x2 / ((k + 1) * (k + 2));
+    for (int k = 0; k < 40; k += 2) *c += tc, tc *= -x2 / ((k + 1) * (k + 2));
+}
+static double rock_angdist(double a, double b) {
+    double d = a - b;
+    d -= 360.0 * (long)(d / 360.0);
+    if (d < 0) d += 360;
+    return d > 180 ? 360 - d : d;
+}
+static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
+    char list_path[1300];
+    snprintf(list_path, sizeof list_path, "%s" SEP "work" SEP "native" SEP "hub-rocks.txt", g_app);
+    remove(list_path);
+    if (!g_set[S_HUB_ROCKS]) return 1;
+    buf z = archive_read(bhd0, bdt0, "/map/mapstudio/m10_00_00_00.msb.dcx"), bhd2 = {0};
+    if (!z.p) {  // not in data0: data2, where the field's map files are
+        char bhd_path[1100], bdt_path[1100];
+        snprintf(bhd_path, sizeof bhd_path, "%s" SEP "data2.bhd", game_dir);
+        snprintf(bdt_path, sizeof bdt_path, "%s" SEP "data2.bdt", game_dir);
+        rsa_use(DATA2_N, DATA2_E);
+        buf enc = read_file(bhd_path);
+        bhd2 = enc.p ? rsa_decrypt(enc) : enc;
+        free(enc.p);
+        rsa_use(DATA0_N, DATA0_E);
+        if (bhd2.p && !memcmp(bhd2.p, "BHD5", 4)) z = archive_read(bhd2, bdt_path, "/map/mapstudio/m10_00_00_00.msb.dcx");
+        free(bhd2.p);
+    }
+    buf d = z.p ? dcx_read(game_dir, z) : z;
+    free(z.p);
+    msb_file H, M;
+    if (!d.p || !msb_parse(d, &H)) return free(d.p), logf_("hub-rocks: the hub's map file m10_00_00_00 not found or not readable"), 0;
+    enum { MODEL = 0, PARTS = 5 };
+    static const char *const TEMPLATE[2] = {"AEG574_206_3003", "AEG574_734_3005"};
+    int tpl[2] = {-1, -1}, np = H.l[PARTS].n, nm = H.l[MODEL].n;
+    char nm_[64];
+    for (int i = 0; i < np; i++) {
+        msb_name(H.l[PARTS].e[i], nm_, sizeof nm_);
+        for (int t = 0; t < 2; t++) if (!strcmp(nm_, TEMPLATE[t])) tpl[t] = i;
+    }
+    if (tpl[0] < 0 || tpl[1] < 0) return free(d.p), logf_("hub-rocks: template rocks not in the hub's map file"), 0;
+    int best_s = 0;
+    double best = -1;
+    for (int s = 0; s < 36; s++) {
+        double worst = 360;
+        for (int k = 0; k < ROCK_N; k++)
+            for (int o = 0; o < 3; o++) { double a = rock_angdist(s + 36.0 * k, ROCK_AVOID[o]); if (a < worst) worst = a; }
+        if (worst > best) best = worst, best_s = s;
+    }
+    logf_("hub-rocks: start angle %d degrees: the copies stay %.1f degrees (%.1f m) or more from AEG574_192_1005, AEG099_065_9008, AEG574_232_3001",
+          best_s, best, best * 3.14159265358979323846 / 180 * ROCK_R);
+    memcpy(&M, &H, sizeof M);
+    buf *mod = xalloc(sizeof(buf) * (nm + 1)), *parts = xalloc(sizeof(buf) * (np + ROCK_N + 1));
+    for (int k = 0; k < nm; k++) mod[k] = dup_buf(H.l[MODEL].e[k]);
+    for (int i = 0; i < np; i++) parts[i] = dup_buf(H.l[PARTS].e[i]);
+    char text[2048];
+    int at = 0;
+    for (int k = 0; k < ROCK_N; k++) {
+        int t = k & 1;  // even: AEG574_206, odd: AEG574_734
+        buf e = dup_buf(H.l[PARTS].e[tpl[t]]);
+        u64 no = rd64(e.p);
+        char name[16];
+        snprintf(name, sizeof name, "%.11s%04d", TEMPLATE[t], 8000 + k / 2);
+        for (int c = 0; c < 15; c++) wr16(e.p + no + 2 * c, (u32)(unsigned char)name[c]);
+        wr32(e.p + 8, (u32)(8000 + k / 2));
+        double a = best_s + 36.0 * k, sn, cs;
+        rock_sincos(a, &sn, &cs);
+        float x = (float)(ROCK_CX + ROCK_R * cs), zz = (float)(ROCK_CZ + ROCK_R * sn), y = 0, bd = 1e30f;
+        for (size_t q = 0; q < sizeof ROCK_SAND / sizeof *ROCK_SAND; q++) {
+            float dx = ROCK_SAND[q][0] - x, dz = ROCK_SAND[q][2] - zz, dd = dx * dx + dz * dz;
+            if (dd < bd) bd = dd, y = ROCK_SAND[q][1];
+        }
+        if (t) y -= 0.3f;
+        float yaw = t ? (float)(54.13 - (a - ROCK_734_ANGLE)) : (float)(90 - a), sc = t ? 1.5f : 1.0f;
+        yaw -= 360.0f * (float)(long)(yaw / 360.0f);
+        if (yaw > 180) yaw -= 360;
+        if (yaw < -180) yaw += 360;
+        wr_f32(e.p + 0x20, x), wr_f32(e.p + 0x24, y), wr_f32(e.p + 0x28, zz);
+        wr_f32(e.p + 0x30, yaw);  // rotation x / z stay the template's
+        wr_f32(e.p + 0x38, sc), wr_f32(e.p + 0x3c, sc), wr_f32(e.p + 0x40, sc);
+        int mi = (int)rd32(e.p + 0x14);
+        if (mi < 0 || mi >= nm) return free(d.p), logf_("hub-rocks: template model index out of range"), 0;
+        wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
+        parts[np + k] = e;
+        logf_("hub-rocks: %s at %.1f %.1f %.1f (angle %.0f, sand sample %.1f m away), rotation %.1f %.1f %.1f, scale %.1f", name, x, y, zz, a,
+              (double)__builtin_sqrtf(bd), rd_f32(e.p + 0x2c), yaw, rd_f32(e.p + 0x34), sc);
+        at += snprintf(text + at, sizeof text - at, "%s %.2f %.2f %.2f\n", name, x, y, zz);
+    }
+    np += ROCK_N;
+    type_counter tc;
+    memset(&tc, 0, sizeof tc);
+    // assets are the last type: the copies go at the end; per-type index. The asset block's +0x48 stays the template's:
+    // in m10 it is the index of the collision part the asset belongs to (338 = h000500 for both templates), not its own
+    for (int i = 0; i < np; i++) wr32(parts[i].p + 0x10, (u32)type_next(&tc, rd32(parts[i].p + 0xc)));
+    M.l[MODEL].e = mod, M.l[PARTS].e = parts, M.l[PARTS].n = np;
+    buf out = msb_write(&M);
+    msb_file R;
+    int ok = msb_parse(out, &R) && R.l[PARTS].n == np && write_msb("m10_00_00_00", out);
+    if (ok) {
+        make_parents(list_path);
+        ok = write_file(list_path, (const u8 *)text, (size_t)at);
+    }
+    logf_("hub-rocks: m10_00_00_00 %s (%d parts, %d of them ours)", ok ? "written" : "NOT written", np, ROCK_N);
+    for (int k = 0; k < nm; k++) free(mod[k].p);
+    for (int i = 0; i < np; i++) free(parts[i].p);
+    free(mod), free(parts), free(out.p), free(d.p);
+    return ok;
+}
+
 static void build_fire_ring(const char *game_dir, buf bhd, const char *bdt) {
     static const struct { const char *name; const u32 (*w)[3]; int n; } FX[] = {
         {"\\f000807011.fxr", FIRE_807011, sizeof FIRE_807011 / sizeof *FIRE_807011},
@@ -4034,7 +4202,7 @@ int core_build(const char *game_dir) {
     // BUILD_FORMAT: bump when the set of files the launcher builds changes.
     snprintf(stamp, sizeof stamp, "%016llx%016llx", (unsigned long long)fnv1a64(enc.p, enc.n),
              (unsigned long long)(fnv1a64(dll.p, dll.n) + BUILD_FORMAT +
-                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53)));
+                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53) + ((u64)(g_set[S_HUB_ROCKS] != 0) << 57)));
     free(dll.p);
     buf old_stamp = read_file(stamp_path);
     int same = old_stamp.n == 32 && !memcmp(old_stamp.p, stamp, 32);
@@ -4078,6 +4246,7 @@ int core_build(const char *game_dir) {
         ok = 0, logf_("The game's camp scripts look different than expected. The game may have been updated; the mod needs an update too.");
     if (ok) build_fire_ring(game_dir, bhd, bdt_path);
     if (ok) build_final_gate(game_dir, bhd, bdt_path);
+    if (ok) ok = build_hub_rocks(game_dir, bhd, bdt_path);
     free(bhd.p);
     if (ok && !one_region()) ok = build_pair_halves(game_dir);
     if (!ok) return 0;
@@ -4327,7 +4496,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];
