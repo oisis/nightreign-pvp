@@ -17,6 +17,7 @@
 // +0xdc/+0xdd, lobby_state / role, sync step, block, SpEffects 9621 / 103400 / 90071610 of every player character;
 // positions every 10 s. Session steps, slot states (0x1f), leaves (0xdf19c0) come from the existing logs.
 #define HUB_SHORE 10002208  // LobbyMenuParam 1080 "Shore": the beach's travel point (MSB 24.0 -8.4 -35.1)
+enum { ARENA_OFF, ARENA_SEARCH, ARENA_HOST, ARENA_SWITCH, ARENA_DUEL };  // g_arena
 
 static int hub_here(void) {  // 1 our character is in the hub, 0 elsewhere, -1 no character (a load)
     char *me = local_player();
@@ -42,7 +43,7 @@ static unsigned long long hub_init_gate_hook(void) {
 static void hub_host_frame(int step, int here) {
     static int was_here;
     if (here >= 0) was_here = here;  // a load keeps the last answer
-    int want = setting(S_HUB_HOST) && step == QM_STEP_NONE && was_here && !g_searching && !g_party && g_join != 4;
+    int want = hub_host_mode() && step == QM_STEP_NONE && was_here && !g_searching && !g_party && g_join != 4;
     if (!want) {
         if (!g_hub_hosting) return;
         g_hub_hosting = 0;
@@ -209,7 +210,7 @@ static void hub_fire_frame(int here) {
     static void *kept;
     static int kept_r = -9, kept_t = -9, spawns, on;
     static unsigned rnd = 12345;
-    if (!setting(S_HUB_FIRE_TEST)) return;
+    if (!setting(S_HUB_FIRE_TEST) && g_arena != ARENA_DUEL) here = 0;  // the ring: in a duel only (owner), or the test setting
     if (here != 1) {
         if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
         if (on) on = 0, logf("hub fire test: %s: ring off (%d effects spawned)", here == 0 ? "left the hub" : "no character (a load)", spawns);
@@ -454,13 +455,330 @@ static void hub_rocks_check(int here) {
     }
 }
 
+// --- Arena (the menu's Target list row ARENA_ROW; owner, 2026-12-08) --------------------------------------------------
+// A 1v1 duel on the Shore, best of three, at level 15. Matchmaking over our Steam lobbies only: the first player to
+// choose Arena searches for a lobby with proto "arena" (lobby_search_frame, role 2); none found, it hosts one in the
+// hub (the hub-host path, role 1: a session in the Roundtable Hold, the HostInitInfo gate answered, admission from role
+// 4); the next player finds it and joins it (the hub-join path: the invasion join, the map load of block 0a000000).
+// A host that finds a lower-id arena lobby while it waits gives its own up and joins that one. arena-solo (test): no
+// opponent, the duel alone (role 3). The hub join itself is still unproven: every step logs as in the hub-join test.
+// The duel, on each machine for its own character:
+//  - level 15 with the game's level change (level_apply, the invader / test-level path), put back at the end;
+//  - SpEffect ARENA_NODEAD (90071614, launcher: noDead, +0x162 bit 0) so HP stops at 1: that is a round lost; HP is
+//    refilled (ChrIns +0x1b8 module +0x140 = player data +0x18, the max level_apply computes) and both go back to
+//    their spots. Whether noDead holds in the game is what the test shows (a death instead ends the duel);
+//  - the hub's 9621 / 103400 (stateInfo 457 / 143, the only fields set in those rows) taken off every 0.5 s, put back
+//    at the end; whether they are what blocks attacks in the hub is not established (the test shows);
+//  - the joiner keeps our team effect 90071610 (team 16), as an invader; every hit is logged (can-hit / hit received);
+//  - the flames: outside ARENA_RING m from the centre the game's rain damage SpEffect 99811 (2 % HP + 30 every 1 s)
+//    is put on, inside it is taken off (0x3cdd40, the remove-by-id the ally look uses);
+//  - spots: host (and solo) ARENA_SPOT m north (+z) of the centre, joiner as far south, 3 m up (no fall damage
+//    90071613), set with the game's setter 0x1403daa70 (as the day flow's landing); the rotation is the character's
+//    own (0x1403ceb20, as 0x14060b540 reads it) with y set to face the other spot, in radians (not established);
+//  - score: each machine counts its own lost rounds and publishes them (host: lobby data, joiner: its lobby member
+//    data, key ARENA_KEY); first to 2 wins.
+#define ARENA_CX 74.0f  // the ring's centre in the hub frame (RING_CENTRE_X / _Z, dy -8.5 from the Shore point)
+#define ARENA_CY -16.9f
+#define ARENA_CZ -70.1f
+#define ARENA_SPOT 10.0f
+#define ARENA_RING 16.5f  // the outer flames
+#define ARENA_NODEAD 90071614
+#define ARENA_FLAME 99811
+#define ARENA_WINS 2
+#define ARENA_KEY "nrpvp_arena"
+static unsigned g_arena_from;  // the lobby list request count when the search began
+static DWORD g_arena_tick, g_arena_round_at, g_arena_end_at;
+static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx;
+static u64 g_arena_switch_to;
+static void arena_rem(char *me, int id) { ((unsigned char (*)(void *, int))(g_base + 0x3cdd40))(me, id); }
+static void arena_add(char *me, int id) { ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, id, 0); }
+static char *arena_other(void) {  // the other player's character in our world, if any
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    void **set = wcm ? (void **)(wcm + 0x9a40) : NULL;
+    if (!set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return NULL;
+    void **vt = *(void ***)set;
+    int count = ((int (*)(void *))vt[0])(set);
+    for (int k = 0; k < count && k < 8; k++) {
+        char *c = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k);
+        if (c && c != me && !IsBadReadPtr(c, 0x200)) return c;
+    }
+    return NULL;
+}
+static void arena_level_up(void) {
+    char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
+    if (g_level_set || !pd || IsBadReadPtr(pd, 0x110)) return;
+    g_own_level = *(int *)(pd + 0x68), g_own_top_level = *(int *)(pd + 0x10c);
+    if (level_apply(15, "arena: level 15 for the duel") >= 0) g_level_set = 1;
+}
+static void arena_refill(char *me) {
+    char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
+    char **m = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    if (!pd || !m || !*m || IsBadReadPtr(*m + 0x140, 4)) return;
+    int was = *(int *)(*m + 0x140);
+    *(int *)(*m + 0x140) = *(int *)(pd + 0x18);
+    logf("arena: HP refilled %d -> %d (downed %u)", was, *(int *)(*m + 0x140), (unsigned char)me[0x710]);
+}
+static void arena_warp(char *me) {
+    int north = g_arena_role != 2;
+    float local[3] = {ARENA_CX, ARENA_CY + 3, ARENA_CZ + (north ? ARENA_SPOT : -ARENA_SPOT)}, before[3] = {0, 0, 0};
+    _Alignas(16) float pos[4] = {0, 0, 0, 0}, rot[4] = {0, 0, 0, 0};
+    unsigned block = HUB_BLOCK;
+    if (!me || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(pos, local, &block))
+        return (void)logf("arena: warp: no character or the hub block not there");
+    df_chr_pos(me, before);
+    pos[3] = 1;
+    ((void (*)(char *, float *))(g_base + 0x3ceb20))(me, rot);
+    float was = rot[1];
+    rot[1] = north ? 3.14159265f : 0.0f, rot[3] = 0;
+    arena_add(me, 90071613);
+    ((void (*)(char *, float *, float *))(g_base + 0x3daa70))(me, pos, rot);
+    logf("arena: warped to the %s spot (hub frame %.1f %.1f %.1f = now %.1f %.1f %.1f; before %.1f %.1f %.1f), rotation y %.3f -> %.3f", north ? "north" : "south",
+         local[0], local[1], local[2], pos[0], pos[1], pos[2], before[0], before[1], before[2], was, rot[1]);
+}
+static void arena_publish(void) {
+    char t[8];
+    snprintf(t, sizeof t, "%d", g_arena_lost);
+    if (g_arena_role == 1 && g_lobby) lobby_set(ARENA_KEY, t);
+    else if (g_arena_role == 2 && g_diag.set_member && g_steam.mm && g_candidate) g_diag.set_member(g_steam.mm, g_candidate, ARENA_KEY, t);
+}
+static int arena_their_losses(void) {
+    if (!g_steam.mm) return g_arena_theirs;
+    if (g_arena_role == 2 && g_candidate) {
+        const char *v = g_steam.get_data(g_steam.mm, g_candidate, ARENA_KEY);
+        return v && *v ? atoi(v) : g_arena_theirs;
+    }
+    if (g_arena_role == 1 && g_lobby && g_diag.member && g_diag.get_member && g_diag.self && g_diag.user) {
+        u64 me = g_diag.self(g_diag.user);
+        int n = g_steam.members(g_steam.mm, g_lobby);
+        for (int i = 0; i < n && i < 8; i++) {
+            u64 id = g_diag.member(g_steam.mm, g_lobby, i);
+            const char *v = id && id != me ? g_diag.get_member(g_steam.mm, g_lobby, id, ARENA_KEY) : NULL;
+            if (v && *v) return atoi(v);
+        }
+    }
+    return g_arena_theirs;
+}
+static void arena_duel_begin(const char *why) {
+    char *me = local_player();
+    g_arena = ARENA_DUEL, g_arena_lost = g_arena_theirs = 0, g_arena_seen = 0, g_arena_end_at = 0;
+    g_arena_hub_fx = (me && speffect_on(me, 9621) ? 1 : 0) | (me && speffect_on(me, 103400) ? 2 : 0);
+    clear_notices();
+    arena_level_up();
+    if (me) arena_add(me, ARENA_NODEAD);
+    arena_publish();
+    arena_warp(me);
+    g_arena_round_at = GetTickCount();
+    notice_with(131203, NULL);
+    logf("arena: duel begins (%s; role %s): hub effects 9621 %d 103400 %d, noDead %d, team effect %d", why,
+         g_arena_role == 1 ? "host" : g_arena_role == 2 ? "joiner" : "solo", g_arena_hub_fx & 1, g_arena_hub_fx >> 1 & 1,
+         me ? speffect_on(me, ARENA_NODEAD) : -1, me ? speffect_on(me, TEAM_TEST_SPEFFECT) : -1);
+}
+static void arena_stop(const char *why, int cancelled) {
+    char *me = local_player();
+    int role = g_arena_role, was = g_arena;
+    logf("arena: over (%s), state %d role %d, score lost %d / won %d", why, was, role, g_arena_lost, g_arena_theirs);
+    g_arena = ARENA_OFF;
+    if (me && was == ARENA_DUEL) {
+        arena_rem(me, ARENA_NODEAD), arena_rem(me, ARENA_FLAME);
+        if (role == 2) arena_rem(me, TEAM_TEST_SPEFFECT);
+        if (g_arena_hub_fx & 1) arena_add(me, 9621);
+        if (g_arena_hub_fx & 2) arena_add(me, 103400);
+    }
+    if (role == 2 && g_searching && (g_join == 1 || g_join == 2 || g_join == 4)) join_over(why);  // level back, session left
+    else if (role == 2 && g_searching) toggle_search(why);
+    level_restore();  // host / solo (a joiner's was put back in join_over)
+    g_arena_role = 0;  // a host's session goes in hub_host_frame
+    clear_notices();
+    if (cancelled) notice(11);
+}
+static void arena_start(void) {
+    if (hub_here() != 1) return (void)logf("arena: not in the Roundtable Hold: not started");
+    if (g_searching) toggle_search("Arena chosen");
+    if (g_party) party_end("Arena chosen");
+    if (g_stop_pending) finish_pending_stop(1);
+    g_arena_tick = GetTickCount(), g_arena_lost = g_arena_theirs = 0;
+    clear_notices();
+    if (setting(S_ARENA_SOLO)) {
+        g_arena_role = 3;
+        logf("arena: arena-solo (test): the duel alone, no opponent search");
+        arena_duel_begin("arena-solo");
+        return;
+    }
+    g_arena_role = 2, g_arena = ARENA_SEARCH;
+    join_test_start();
+    g_searching = 1;
+    lobby_search_reset();
+    set_network(1);
+    g_arena_from = g_list_count;
+    notice(10);
+    logf("arena: searching for an opponent (our lobbies with proto arena; network %s)", g_network_on ? "up" : "NOT up");
+}
+static void arena_toggle(void) {
+    if (g_arena || g_arena_role) arena_stop("cancelled by the player", 1);
+    else arena_start();
+}
+// The copies on the Shore (hub-rocks, entity ids from hub-rocks.txt) are shown only during a duel: the event
+// instruction 2005[3] "Change Asset Enable State" (bank 2005 0x1405950e0, case 3) calls 0x1405f49e0(&entity, state) and
+// 0x1405f4b60(&entity, state) with the entity id as is (0x1405df4c0 changes it only on small maps); both true once the
+// asset is found. Applied every second until every copy answered, again on each change and on each hub visit.
+static void arena_rocks_shown(int here) {
+    static int applied = -1;
+    static DWORD next;
+    if (!setting(S_HUB_ROCKS)) return;
+    if (here != 1) { applied = -1; return; }
+    int want = g_arena == ARENA_DUEL;
+    if (applied == want || (int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 1000;
+    char path[MAX_PATH], text[2048], name[32];
+    next_to_dll(path, sizeof path, "hub-rocks.txt");
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f) fclose(f);
+    text[n] = 0;
+    int all = 0, done = 0;
+    for (char *line = text; *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        int x, y, z;
+        unsigned id;
+        if (sscanf(line, "%31s %d %d %d %u", name, &x, &y, &z, &id) == 5) {
+            all++;
+            int a = (int)(((unsigned long long (*)(unsigned *, unsigned char))(g_base + 0x5f49e0))(&id, (unsigned char)want) & 0xff);
+            int b = (int)(((unsigned long long (*)(unsigned *, unsigned char))(g_base + 0x5f4b60))(&id, (unsigned char)want) & 0xff);
+            done += a && b;
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    static int told = -9;
+    if (done != told) told = done, logf("arena: rocks %s: %d of %d copies answered (entity enable / collision)", want ? "shown" : "hidden", done, all);
+    if (all && done == all) applied = want;
+}
+static void arena_frame(int step, int here) {
+    (void)step;
+    char *me = local_player();
+    DWORD now = GetTickCount();
+    if (me && IsBadReadPtr(me, 0x740)) me = NULL;
+    if (g_arena == ARENA_SEARCH) {
+        if (g_join == 3) return arena_stop("the join did not work out", 0);
+        static DWORD in_world;
+        if (g_join == 4 && g_enter_world && here == 1) {  // joiner: in the host's world (sync at StartIngame or later)
+            if (!in_world) in_world = now | 1, logf("arena (joiner): in the host's world; the duel begins in 3 s");
+            if (now - in_world > 3000) in_world = 0, arena_duel_begin("in the host's world");
+            return;
+        }
+        in_world = 0;
+        if (!g_candidate && g_join == 0 && g_list_count > g_arena_from && !g_list_call) {  // a search finished, nobody there: host
+            g_searching = 0;
+            lobby_search_reset();
+            g_arena_role = 1, g_arena = ARENA_HOST, g_arena_tick = now;
+            arena_level_up();
+            logf("arena: no opponent waiting: hosting one in the Roundtable Hold (hub session, proto arena)");
+        }
+        return;
+    }
+    if (g_arena == ARENA_SWITCH) {  // our own lobby going, then the other host's joined
+        char *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
+        unsigned state = sm ? *(unsigned *)(sm + SM_LOBBY_STATE) : 0;
+        if (g_hub_hosting || g_stop_pending || (state != 0 && state != 2 && state != 5)) return;
+        join_test_start();
+        g_candidate = g_arena_switch_to, g_searching = 1, g_arena = ARENA_SEARCH, g_arena_from = ~0u;
+        set_network(1);
+        logf("arena: joining the other host's lobby %llu", g_candidate);
+        return;
+    }
+    if (g_arena == ARENA_HOST) {
+        char *o = arena_other();
+        if (o && !g_arena_seen) g_arena_seen = now | 1, logf("arena (host): the opponent's character is in our world");
+        if (!o) g_arena_seen = 0;
+        if (g_arena_seen && now - g_arena_seen > 2000) return arena_duel_begin("the opponent arrived");
+        static DWORD next;
+        if (!o && g_lobby && (int)(now - next) >= 0) {  // two hosts at the same moment: the lower lobby id stays
+            if (lobby_search_frame("arena check")) {
+                next = now + 10000;
+                if (g_candidate && g_candidate < g_lobby) {
+                    g_arena_switch_to = g_candidate, g_arena_role = 2, g_arena = ARENA_SWITCH;
+                    logf("arena: another arena host with a lower lobby id (%llu < ours %llu): ours goes, joining that one", g_candidate, g_lobby);
+                }
+                g_candidate = 0;
+            }
+        }
+        return;
+    }
+    if (g_arena != ARENA_DUEL) {
+        if (g_arena_role == 2 && g_join == 3 && !g_searching) arena_stop("our part of the session is over", 0);
+        return;
+    }
+    // --- the duel
+    if (g_arena_role == 2 && g_join != 4) return arena_stop("no longer in the host's world", 0);
+    if (g_arena_role == 1) {
+        static DWORD gone;
+        if (arena_other()) gone = 0;
+        else if (!gone) gone = now | 1;
+        else if (now - gone > 10000) return arena_stop("the opponent is gone", 0);
+    }
+    if (g_arena_end_at) {
+        if ((int)(now - g_arena_end_at) >= 0) arena_stop("the duel is decided", 0);
+        return;
+    }
+    if (!me) return;
+    static DWORD next_fx, next_round;
+    if ((int)(now - next_fx) >= 0) {
+        next_fx = now + 500;
+        static int fx_told;
+        for (int k = 0; k < 2; k++) {
+            int id = k ? 103400 : 9621;
+            if (speffect_on(me, id)) {
+                arena_rem(me, id);
+                if (fx_told++ < 20) logf("arena: hub effect %d taken off (now %d)", id, speffect_on(me, id));
+            }
+        }
+        if (!speffect_on(me, ARENA_NODEAD)) arena_add(me, ARENA_NODEAD);
+        _Alignas(16) float w[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
+        unsigned block = HUB_BLOCK;
+        if (df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
+            float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ;
+            int outside = dx * dx + dz * dz > ARENA_RING * ARENA_RING, on = speffect_on(me, ARENA_FLAME);
+            if (outside && !on) arena_add(me, ARENA_FLAME), logf("arena: outside the ring (%.1f m): flames (99811) on, now %d", __builtin_sqrtf(dx * dx + dz * dz),
+                                                              speffect_on(me, ARENA_FLAME));
+            if (!outside && on) arena_rem(me, ARENA_FLAME), logf("arena: back inside the ring: flames off");
+        }
+    }
+    if ((int)(now - next_round) < 0 || now - g_arena_round_at < 3000) return;
+    next_round = now + 200;
+    int hp = chr_hp(me), down = me[0x710] == 1, theirs = arena_their_losses(), mine = g_arena_lost;
+    if (hp >= 0 && (hp <= 1 || down)) mine++, logf("arena: round lost here (HP %d, downed %d)", hp, down);
+    if (mine == g_arena_lost && theirs == g_arena_theirs) return;
+    int round = mine + theirs, i_lost = mine > g_arena_lost;
+    g_arena_lost = mine, g_arena_theirs = theirs;
+    arena_publish();
+    char arg[32];
+    snprintf(arg, sizeof arg, "%d|%d:%d", round, theirs, mine);  // my wins : my losses
+    logf("arena: round %d to %s, score %d:%d", round, i_lost ? "the opponent" : "us", theirs, mine);
+    if (mine >= ARENA_WINS || theirs >= ARENA_WINS) {
+        snprintf(arg, sizeof arg, "%d:%d", theirs, mine);
+        notice_with(theirs >= ARENA_WINS ? 131201 : 131202, arg);
+        arena_refill(me);
+        g_arena_end_at = (now + 6000) | 1;
+        return;
+    }
+    notice_with(i_lost ? 131200 : 131199, arg);
+    arena_refill(me);
+    arena_warp(me);
+    g_arena_round_at = now;
+}
+
 static void hub_frame(int step) {
-    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE) && !setting(S_HUB_ROCKS)) return;
+    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE) && !setting(S_HUB_ROCKS) && !g_arena &&
+        !g_arena_role)
+        return;
     int here = hub_here();
     hub_host_frame(step, here);
-    if (here == 1 || g_hub_hosting || (setting(S_HUB_JOIN) && g_join == 4)) hub_watch(step);
+    if (here == 1 || g_hub_hosting || (hub_join_mode() && g_join == 4)) hub_watch(step);
     hub_join_frame(here);
     hub_fire_frame(here);
     hub_rock_probe(here);
     hub_rocks_check(here);
+    arena_rocks_shown(here);
+    arena_frame(step, here);
 }

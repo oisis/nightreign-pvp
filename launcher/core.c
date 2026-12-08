@@ -101,6 +101,17 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131187, "Map: City Beneath the Peak", "Mapa: Miasto pod Szczytem"},
     {131188, "Map: Ash and Rot", "Mapa: Popi\xc3\xb3\xc5\x82 i Zgnilizna"},
     {131189, "Map: Fire over the City", "Mapa: Ogie\xc5\x84 nad Miastem"},
+    // Arena (Target list row 103): searching / cancelled notices, name, description; the rounds (%s from the DLL)
+    {131195, "Searching for an opponent...", "Szukanie przeciwnika..."},
+    {131196, "Arena search cancelled", "Anulowano szukanie przeciwnika"},
+    {131197, "Arena", "Arena"},
+    {131198, "A duel on the Shore of the Roundtable Hold, best of three.\nBoth fighters at level 15.",
+             "Pojedynek na Wybrze\xc5\xbcu Twierdzy, do dw\xc3\xb3" "ch wygranych.\nObaj walcz\xc4\x85" "cy na poziomie 15."},
+    {131199, "Round %s: you win (%s)", "Runda %s: wygrywasz (%s)"},
+    {131200, "Round %s: you lose (%s)", "Runda %s: przegrywasz (%s)"},
+    {131201, "You won the duel (%s)", "Wygra\xc5\x82" "e\xc5\x9b pojedynek (%s)"},
+    {131202, "You lost the duel (%s)", "Przegra\xc5\x82" "e\xc5\x9b pojedynek (%s)"},
+    {131203, "Next round: fight!", "Nast\xc4\x99pna runda: walcz!"},
 };
 #define OUR_TEXT_COUNT (sizeof OUR_TEXT / sizeof *OUR_TEXT)
 // Our item's texts (item_dlc01.msgbnd: GoodsName / GoodsInfo / GoodsCaption, id = the goods id). The caption names no
@@ -873,9 +884,11 @@ static const u8 REGULATION_KEY[32] = {
 #define TEMPLATE_ROW 100
 #define INVASION_ROW 101
 #define SUMMON_ROW 102
+#define ARENA_ROW 103  // "Arena": a 1v1 duel on the hub's Shore (the invasion row's icons)
 #define ROW_CHANGE_COUNT 5
 static const int ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131160}, {131151, 131161}, {41812, 41813}, {300, 5}, {130, 0}};
 static const int SUMMON_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131175}, {131151, 131176}, {41812, 41815}, {300, 6}, {130, 0}};
+static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41813}, {300, 7}, {130, 0}};
 #define FIRST_LARGE_ICON 41820  // row 0's largeBossIconId, to find the field
 #define LARGE_ICON 41814         // the invasion row's large icon; the summon row's is 41816
 
@@ -1066,6 +1079,7 @@ static buf param_insert_range(buf p, int template_id, int first_id, u32 n, u64 s
 #define SHOP_PARAM "\\ShopLineupParam.param"
 #define CHALLENGE_SPEFFECT 90071612
 #define CHALLENGE_FALL_SPEFFECT 90071613
+#define ARENA_NODEAD_SPEFFECT 90071614  // the arena's rounds: noDead (+0x162 bit 0, paramdef "u8 noDead:1"), no time limit
 #define TIER_FIRST 90071700
 #define TIER_COUNT 200
 #define CHALLENGE_ICON 21990
@@ -1084,6 +1098,14 @@ static int day_flow_rows(buf *sp, buf *goods, buf *shop) {
         if (!c.p || rd32(fr + 0x08) != 0xBF800000) return free(a.p), free(c.p), 0;
         float t = 15.0f, zero = 0.0f;
         memcpy(fr + 0x08, &t, 4), memcpy(fr + 0xdc, &zero, 4);
+        free(a.p);
+        a = c;
+    }
+    {  // the arena: HP does not go below 1 while it is on (the DLL counts a round lost there and refills); no game row has it
+        u8 *nd = NULL;
+        buf c = param_insert_sorted(a, SPEFFECT_TEMPLATE, ARENA_NODEAD_SPEFFECT, SPEFFECT_SIZE, &nd);
+        if (!c.p || rd32(nd + 0x08) != 0xBF800000 || (nd[0x162] & 1)) return free(a.p), free(c.p), 0;
+        nd[0x162] |= 1;
         free(a.p);
         a = c;
     }
@@ -2370,14 +2392,15 @@ static int build_regulation(const char *game_dir) {
     if (memcmp(dcx, "DCX", 3) || memcmp(dcx + 0x28, "ZSTD", 4) || csize > enc.n - 16 - 0x4C)
         return free(enc.p), logf_("regulation.bin is not in the expected format"), 0;
     buf bundle = {xalloc((size_t)usize + (1 << 17)), usize};
-    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
+    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
     int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, cw_index = -1, aet_index = -1, ae_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
     buf variation = {0};
     u8 *team_row = NULL, *ally_row = NULL;
     if (nr_zstd_decompress(dcx + 0x4C, csize, bundle.p, (size_t)usize + (1 << 17)) != usize) {
         logf_("regulation.bin could not be unpacked");
     } else if ((index = bnd4_find(bundle, TARGET_PARAM)) < 0 || !(param1 = param_add_row(bnd4_file(bundle, index), INVASION_ROW, ROW_CHANGES, LARGE_ICON)).p ||
-               !(param = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p) {
+               !(param2 = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p ||
+               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p) {
         logf_("The game's Target list looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if ((sp_index = bnd4_find(bundle, SPEFFECT_PARAM)) < 0 ||
                !(speffect = param_insert_sorted(bnd4_file(bundle, sp_index), SPEFFECT_TEMPLATE, SPEFFECT_TEAM_ROW,
@@ -2454,7 +2477,7 @@ static int build_regulation(const char *game_dir) {
         ok = write_file(path, out.p, out.n);
         free(out.p);
     }
-    free(enc.p); free(bundle.p); free(param1.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
+    free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
     free(goods.p); free(shop.p); free(variation.p); free(cw.p); free(aet.p);
     for (int t = 0; t < 4; t++) free(maps[t].p);
     return ok;
@@ -4016,6 +4039,7 @@ static const u32 FOG_807070[][3] = {
 #define ROCK_734_ANGLE (-151.92)  // AEG574_734_3005 (48.08, -83.93) around the centre: atan2(-13.83, -25.92)
 #define ROCK_775_SLOT 6           // angle 232 (south-west, the sea side): 12.3 m to the nearest asset at 30 m out (slot 2: 13.1 m, but between the arena and the hub)
 #define ROCK_775_R 32.0  // 2 m further out too
+#define ROCK_ENTITY_BASE 10009800  // the copies' entity ids (thousands digit 9: single, not a group, 0x1405df490; unused in m10)
 static const double ROCK_AVOID[3] = {67.2, 108.9, 250.9};  // AEG574_192_1005, AEG099_065_9008, AEG574_232_3001 around the centre
 static const float ROCK_SAND[][3] = {  // rock probe sand (hits 0100000e / 0100001b) within 50 m of the centre, dev.93 and dev.96
     {31.9f, -16.4f, -61.9f},
@@ -4163,6 +4187,10 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
         snprintf(name, sizeof name, "%.11s%04d", TPL_NAME[t], 8000 + k / 2);
         for (int c = 0; c < 15; c++) wr16(e.p + no + 2 * c, (u32)(unsigned char)name[c]);
         wr32(e.p + 8, (u32)(8000 + k / 2));
+        u64 eo = rd64(e.p + 0x60);  // entity block: its id first (0 in the templates); the DLL shows / hides the copy by it
+        int entity = ROCK_ENTITY_BASE + added;
+        if (eo + 4 > e.n) return free(d.p), logf_("hub-rocks: template part has no entity block"), 0;
+        wr32(e.p + eo, (u32)entity);
         double a = best_s + 36.0 * k, sn, cs, r = t ? ROCK_775_R : ROCK_R;
         rock_sincos(a, &sn, &cs);
         float x = (float)(ROCK_CX + r * cs), zz = (float)(ROCK_CZ + r * sn), y = 0, bd = 1e30f;
@@ -4195,8 +4223,8 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
               "nearest asset of the map %s %.1f m away", name, x, y, zz, a, r, (double)__builtin_sqrtf(bd), rx, yaw, rz, sc, closest_name,
               (double)__builtin_sqrtf(closest_d));
         // centimetres as whole numbers: the launcher's locale may write "94,19" for a float (dev.95), the DLL reads "%d"
-        at += snprintf(text + at, sizeof text - at, "%s %d %d %d\n", name, (int)(x * 100 + (x < 0 ? -0.5f : 0.5f)), (int)(y * 100 + (y < 0 ? -0.5f : 0.5f)),
-                       (int)(zz * 100 + (zz < 0 ? -0.5f : 0.5f)));
+        at += snprintf(text + at, sizeof text - at, "%s %d %d %d %d\n", name, (int)(x * 100 + (x < 0 ? -0.5f : 0.5f)), (int)(y * 100 + (y < 0 ? -0.5f : 0.5f)),
+                       (int)(zz * 100 + (zz < 0 ? -0.5f : 0.5f)), entity);
     }
     np += added;
     type_counter tc;
@@ -4330,7 +4358,7 @@ int core_build(const char *game_dir) {
     if (!ok) return 0;
     logf_("Menu icons added");
     if (!build_regulation(game_dir)) return 0;
-    logf_("Target list entries added (Invasion, Play as a summon)");
+    logf_("Target list entries added (Invasion, Play as a summon, Arena)");
 
     snprintf(from, sizeof from, "%s" SEP "data" SEP "invasion.dll", g_app);
     snprintf(to, sizeof to, "%s" SEP "work" SEP "native" SEP "invasion.dll", g_app);
@@ -4574,7 +4602,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];

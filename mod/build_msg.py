@@ -49,6 +49,16 @@ OUR_TEXT = {
         131194: ("You are offline: no host can be found", "Jesteś offline: nie można znaleźć hosta"),
         131179: ("Cancel search", "Anuluj szukanie"),
         131185: ("Begin search", "Rozpocznij szukanie"),
+        131195: ("Searching for an opponent...", "Szukanie przeciwnika..."),
+        131196: ("Arena search cancelled", "Anulowano szukanie przeciwnika"),
+        131197: ("Arena", "Arena"),
+        131198: ("A duel on the Shore of the Roundtable Hold, best of three.\nBoth fighters at level 15.",
+                 "Pojedynek na Wybrzeżu Twierdzy, do dwóch wygranych.\nObaj walczący na poziomie 15."),
+        131199: ("Round %s: you win (%s)", "Runda %s: wygrywasz (%s)"),
+        131200: ("Round %s: you lose (%s)", "Runda %s: przegrywasz (%s)"),
+        131201: ("You won the duel (%s)", "Wygrałeś pojedynek (%s)"),
+        131202: ("You lost the duel (%s)", "Przegrałeś pojedynek (%s)"),
+        131203: ("Next round: fight!", "Następna runda: walcz!"),
     },
 }
 

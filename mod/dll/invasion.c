@@ -52,6 +52,7 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define RVA_BOSS_ITEM_DTOR        0x8dad70  // void (buf*)
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
+#define ARENA_ROW                 103       // "Arena": a 1v1 duel on the hub's Shore (arena.h)
 
 static char log_path[MAX_PATH];
 static char *g_base;
@@ -68,7 +69,7 @@ static const char *const KEY_LINES[] = {
     "host: session up", "host: expedition reached", "host: expedition over", "host: member admitted", "role: ",
     "host: no member left", "leave done", "join: search started", "joining lobby", "join -> ", "stopping (",
     "in the host's world", "world sync at step", "invasion won", "invasion lost", "invasion neither", "level: ", "map test", "two-regions", "expedition: result", "reward test: won", "reward test: lost", "extra life", "game over requested", "the game's result",
-    "expedition end requested", "flags: ", "lag: ", "voice: ", "move check: ", "map pin: ", "name tag: ", "scaling: ", "version: ", "counts overlay: ", "capacity: ", "slot: ", "map test",  "still down", "watchdog", "no map load", "went back", "code patch", "crash", "small-base registry", "hub fire test", "hub rock probe", "hub rocks:"};
+    "expedition end requested", "flags: ", "lag: ", "voice: ", "move check: ", "map pin: ", "name tag: ", "scaling: ", "version: ", "counts overlay: ", "capacity: ", "slot: ", "map test",  "still down", "watchdog", "no map load", "went back", "code patch", "crash", "small-base registry", "hub fire test", "hub rock probe", "hub rocks:", "arena", "hub session", "hub test"};
 static void logf(const char *fmt, ...) {
     char line[1024];
     va_list ap;
@@ -720,6 +721,14 @@ static void hook_map_load(void) {
 #define MULTIPLAY_WHITE     0         // multiplay type 0, as in the run with Seamless Co-op
 static int g_host_test;  // 0 off, 1 waiting for the network, 2 create called, 3 skipped
 static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hold is wanted (hub_arena.h)
+// Arena (the menu's Target list row ARENA_ROW, hub_arena.h): state, a start request seen, role 1 host / 2 joiner. The
+// arena runs on the hub-host / hub-join paths; the test settings keep them for diagnostics.
+static int g_arena, g_arena_pending, g_arena_role;
+static int hub_host_mode(void) { return setting(S_HUB_HOST) || g_arena_role == 1; }
+static int hub_join_mode(void) { return setting(S_HUB_JOIN) || g_arena_role == 2; }
+static int hub_duel_mode(void) { return setting(S_HUB_DUEL) || g_arena_role != 0; }
+static const char *hub_proto(void) { return g_arena_role ? "arena" : "hub-test"; }  // hub-test: the hub-host / hub-join test settings
+static void arena_stop(const char *why, int cancelled);
 
 // Why the session falls back to "none" (first host test: lobby_state 1 -> 0 within a second, one
 // member). The manager's update (0xdf2a20) polls the create handle (+0x24) through the
@@ -1953,7 +1962,7 @@ static void recv_hit_hook(char *module, char *attacker, char *hit, unsigned long
     unsigned site = (unsigned)((char *)__builtin_return_address(0) - g_base) - 5;
     int vdown = victim && !IsBadReadPtr(victim, 0x740) && victim[0x710] == 1;
     int aours = attacker && !IsBadReadPtr(attacker, 0x200) && our_speffect_active(attacker) == 1;
-    int hub = setting(S_HUB_DUEL) && (victim == local_player() || attacker == local_player());  // hub-duel: every hit by or on us
+    int hub = hub_duel_mode() && (victim == local_player() || attacker == local_player());  // hub-duel: every hit by or on us
     if (vdown || aours || hub) {
         static DWORD next[5];
         unsigned k = 0;
@@ -2079,7 +2088,7 @@ static unsigned char can_hit_hook(char *module, char *target, char *hit, unsigne
     unsigned char r = ((unsigned char (*)(char *, char *, char *, unsigned long long))(g_base + 0x436370))(module, target, hit, flag);
     char *attacker = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     if (!attacker || !target || IsBadReadPtr(attacker, 0x740) || IsBadReadPtr(target, 0x740)) return r;
-    int hub = setting(S_HUB_DUEL) && (attacker == local_player() || target == local_player());  // hub-duel: every hit by or on us
+    int hub = hub_duel_mode() && (attacker == local_player() || target == local_player());  // hub-duel: every hit by or on us
     if (!hub && target[0x710] != 1 && our_speffect_active(attacker) != 1) return r;
     static DWORD next;
     if ((int)(GetTickCount() - next) < 0) return r;
@@ -3496,7 +3505,7 @@ static void hook_acceptance(void) {
     for (unsigned i = 0; i < sizeof SYNC_SEND_SITES / sizeof *SYNC_SEND_SITES; i++)
         hook_call(SYNC_SEND_SITES[i], RVA_SESSION_SEND, (void *)sync_send_hook, "sync request send");
     hook_call(0xdcdd52, RVA_SESSION_READ, (void *)sync_read_hook, "host sync request read");
-    if (setting(S_HUB_HOST)) hook_call(0xdcdf8a, 0x68b5e0, (void *)hub_init_gate_hook, "hub test (host): HostInitInfo answer gate");
+    hook_call(0xdcdf8a, 0x68b5e0, (void *)hub_init_gate_hook, "hub session (host): HostInitInfo answer gate");  // forces only while hub-hosting
     hook_call(RVA_MATCH_VALUE_CALL, RVA_MATCH_VALUE, (void *)match_value_hook, "player data receive");
     hook_call(RVA_READY_READ_CALL, RVA_READY_READ, (void *)ready_read_hook, "host ready read");
     hook_call(RVA_GO_SEND_CALL, RVA_GO_SEND, (void *)go_send_hook, "host go send");
@@ -3657,9 +3666,9 @@ static void preselect_invasion(char *grid) {
     rows_text(settings + 0x68, a, sizeof a);
     rows_text(request + 0x50, b, sizeof b);
     // a running search keeps its entry chosen: Invasion, or "Play as a summon" while its party search runs
-    unsigned want = g_searching && !g_party ? INVASION_ROW : g_party && g_summon_only ? SUMMON_ROW : 0;
+    unsigned want = g_arena ? ARENA_ROW : g_searching && !g_party ? INVASION_ROW : g_party && g_summon_only ? SUMMON_ROW : 0;
     logf("target list: chosen rows: settings [%s], request [%s]%s", a, b,
-         want == INVASION_ROW ? "; choosing Invasion" : want ? "; choosing Play as a summon" : "");
+         want == INVASION_ROW ? "; choosing Invasion" : want == ARENA_ROW ? "; choosing Arena" : want ? "; choosing Play as a summon" : "");
     if (!want || IsBadReadPtr(settings + 0x68, 32) || IsBadReadPtr(request + 0x50, 32)) return;
     static unsigned ours[1];
     ours[0] = want;
@@ -3694,8 +3703,8 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
     preselect_invasion(grid);
     // Our entries: Invasion (101), then Play as a summon (102). The second builder (_CreateBossList_Debug, 0x9e9b60)
     // may already list them; a missing one is appended.
-    static const int OURS[2] = {INVASION_ROW, SUMMON_ROW};
-    for (int k = 0; k < 2; k++) {
+    static const int OURS[3] = {INVASION_ROW, SUMMON_ROW, ARENA_ROW};
+    for (int k = 0; k < 3; k++) {
         char *b0 = *(char **)(list + 0x10), *e0 = *(char **)(list + 0x18);
         int has = 0;
         for (char *it = b0; b0 && it + 0x28 <= e0; it += 0x28) has |= *(int *)(it + 0x10) == OURS[k];
@@ -3707,13 +3716,13 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
         ((void *(*)(void *, int, unsigned char, unsigned char))(g_base + RVA_BOSS_ITEM_CTOR))(item, OURS[k], 0, 0);
         ((void (*)(void *, void *))(g_base + RVA_BOSS_ITEM_PUSH))(list, item);
         ((void (*)(void *))(g_base + RVA_BOSS_ITEM_DTOR))(item);
-        logf("target list: row %d (%s) added", OURS[k], k ? "Play as a summon" : "Invasion");
+        logf("target list: row %d (%s) added", OURS[k], k == 2 ? "Arena" : k ? "Play as a summon" : "Invasion");
     }
     char *begin = *(char **)(list + 0x10), *end = *(char **)(list + 0x18);
     unsigned count = begin && end >= begin ? (unsigned)((end - begin) / 0x28) : 0;
     // Our entries go first (user's choice), Invasion then Play as a summon: each is rotated to the front, the
     // summon first. Items are plain data (vtable, id, flags, param row), safe to move as bytes.
-    for (int k = 1; k >= 0; k--)
+    for (int k = 2; k >= 0; k--)
         for (unsigned i = 1; i < count; i++)
             if (*(int *)(begin + i * 0x28 + 0x10) == OURS[k]) {
                 char ours[0x28];
@@ -3999,6 +4008,8 @@ static void log_start(char *ctrl, int step) {
 #define TEXT_SUMMON_SEARCHING 131177  // "Play as a summon": "Searching for a host to join..."
 #define TEXT_SUMMON_CANCELLED 131178  // "Summon search cancelled"
 #define TEXT_OFFLINE        131194    // "You are offline: no host can be found"
+#define TEXT_ARENA_SEARCHING 131195   // "Searching for an opponent..."
+#define TEXT_ARENA_CANCELLED 131196   // "Arena search cancelled"
 static char *summon_queue(void) {
     char *menu = *(char **)(g_base + RVA_MENU_MAN_PTR);
     return menu ? menu + MENU_MAN_SUMMON_QUEUE : NULL;
@@ -4009,11 +4020,11 @@ static char *summon_queue(void) {
 // 9 offline (ours).
 // The game's lines come in every language it has.
 static void notice(int which) {
-    static _Alignas(16) char text[10][0x100];  // built once and kept: the game never frees them for us
-    static void *ready[10];
-    static const int ID[10] = {TEXT_SEARCHING, TEXT_SEARCH_CANCELLED, TEXT_PARTY_WAIT, 338280, 336101, TEXT_INVADER_LEFT, TEXT_YOU_INVADED,
-                              TEXT_SUMMON_SEARCHING, TEXT_SUMMON_CANCELLED, TEXT_OFFLINE};
-    if (which < 0 || which > 9) return;
+    static _Alignas(16) char text[12][0x100];  // built once and kept: the game never frees them for us
+    static void *ready[12];
+    static const int ID[12] = {TEXT_SEARCHING, TEXT_SEARCH_CANCELLED, TEXT_PARTY_WAIT, 338280, 336101, TEXT_INVADER_LEFT, TEXT_YOU_INVADED,
+                              TEXT_SUMMON_SEARCHING, TEXT_SUMMON_CANCELLED, TEXT_OFFLINE, TEXT_ARENA_SEARCHING, TEXT_ARENA_CANCELLED};
+    if (which < 0 || which > 11) return;
     if (!ready[which]) ready[which] = ((void *(*)(void *, int))(g_base + RVA_MENU_TEXT_CTOR))(text[which], ID[which]);
     ((unsigned char (*)(void *))(g_base + RVA_SUMMON_MESSAGE))(ready[which]);
 }
@@ -4826,7 +4837,7 @@ static void lobby_mark(void) {
         log_pending_state("host");
         lobby_set(LOBBY_MARK_KEY, "1");
         lobby_set(LOBBY_OVER_KEY, "0");
-        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? HUB_PROTO : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
+        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? hub_proto() : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
         lobby_set(LOBBY_GAME_KEY, LOBBY_GAME);
         lobby_set(LOBBY_VER_KEY, MOD_VERSION);
         {  // the expedition's start block: what a solo start put in the pending block (SingleStart ->
@@ -5036,7 +5047,7 @@ static int lobby_search_frame(const char *who) {
         const char *afree = g_steam.get_data(g_steam.mm, id, LOBBY_ALLY_FREE_KEY);
         int own = id == g_lobby && g_lobby, slots = g_as_ally ? (afree ? atoi(afree) : 0) : free ? atoi(free) : 0;
         const char *ver = g_steam.get_data(g_steam.mm, id, LOBBY_VER_KEY);
-        int same = proto && !strcmp(proto, setting(S_HUB_JOIN) ? HUB_PROTO : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
+        int same = proto && !strcmp(proto, hub_join_mode() || g_arena_role ? hub_proto() : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
         version_seen(ver, g_party != 0);
         same = same && !g_pair_unbuilt;  // an unfinished launcher build joins nobody
         int fits = same && !own && slots > 0 && game && !strcmp(game, LOBBY_GAME);
@@ -5303,6 +5314,7 @@ static void ground_frame(void) {
         g_ground_block = block, memcpy(g_ground, l, sizeof l), g_ground_tick = now | 1;
 }
 static void death_drop(const char *why) {
+    if (g_arena_role) return (void)logf("death drop: none in the arena (%s)", why);
     if (g_drop_done || g_join != 4 || (g_as_ally && !(df_on() && g_in_exped))) return;
     char *me = local_player(), *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
     char *mim = *(char **)(g_base + 0x3c10b68), *fm = *(char **)(g_base + 0x3c123f8);
@@ -5449,7 +5461,7 @@ static void join_over(const char *why) {
     // After a map load the player is in another world: Unregister (0xb52ef0, what the game's return to
     // the title uses: cancels the controller's job chain at +0xb0, then step 25) so the game ends that
     // expedition and goes back to the Roundtable Hold, instead of leaving a stray solo world.
-    if (g_move >= 3 && setting(S_HUB_JOIN)) {
+    if (g_move >= 3 && hub_join_mode()) {
         logf("hub test (joiner): join over after the hub load (controller step %d): no Unregister, no expedition end; still in a hub",
              g_qm_step);
     } else if (g_move >= 3 && g_qm_ctrl && g_qm_step != QM_STEP_NONE && g_qm_step != 25) {
@@ -6276,7 +6288,7 @@ static void enter_watch(char *sm) {
         }
         if (g_step_back_to_hub) {
             g_step_back_to_hub = 0;
-            if (setting(S_HUB_JOIN)) logf("hub test (joiner): the map load is the Roundtable Hold, as hub-join asks (guard off)");
+            if (hub_join_mode()) logf("hub test (joiner): the map load is the Roundtable Hold, as hub-join asks (guard off)");
             else {
                 join_over("move test: the map load went back to the Roundtable Hold");
                 return;
@@ -6396,7 +6408,7 @@ static void enter_watch(char *sm) {
             break;
         }
     }
-    if (setting(S_HUB_JOIN) && !setting(S_HUB_DUEL) && g_enter_world && chr && !g_enter_effect) {
+    if (hub_join_mode() && !hub_duel_mode() && g_enter_world && chr && !g_enter_effect) {
         g_enter_effect = -1;  // hub-join without hub-duel: no hostility, so no team effect (and no death by its loss)
         team_log("hub test (joiner): no team effect (hub-duel off)");
     }
@@ -7151,7 +7163,7 @@ static void toggle_search(const char *where) {
         g_stop_pending = GetTickCount();  // a joined session: the network goes down once the leave is through
     } else set_network(0);  // the search only looks: no session of ours to leave
     clear_notices();
-    if (g_searching || !g_invasion_ended) notice(g_searching ? 0 : 1);  // after an invasion: no "search cancelled"
+    if (!g_arena_role && (g_searching || !g_invasion_ended)) notice(g_searching ? 0 : 1);  // after an invasion: no "search cancelled"; the arena has its own
     if (!g_searching) g_invasion_ended = 0;
     logf("invasion: search %s (%s)", g_searching ? "started" : "called off", where);
 }
@@ -7391,7 +7403,7 @@ static int move_force(char *ctrl) {
     // The expedition's start block (as a solo start uses, with +0xaac 1 and reason -14), so the game
     // places the player at the expedition's start; the host's current block only if that key is absent.
     const char *text = g_steam.get_data(g_steam.mm, g_candidate, LOBBY_START_KEY);
-    int hub = setting(S_HUB_JOIN);  // hub-join (test): the host is in its Roundtable Hold; that block, no expedition set-up
+    int hub = hub_join_mode();  // hub-join / arena: the host is in its Roundtable Hold; that block, no expedition set-up
     int at_host = hub ? 0 : summon_at_host_decide();
     static char hub_text[12];
     if (hub) snprintf(hub_text, sizeof hub_text, "%08x", HUB_BLOCK), text = hub_text;
@@ -7642,7 +7654,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     no_sprint_frame();
     ground_frame();
     lone_down_frame();
-    g_in_exped = (step == QM_STEP_INGAME || g_join_in_world()) && !(setting(S_HUB_JOIN) && g_join == 4);  // hub-join: a hub, no expedition
+    g_in_exped = (step == QM_STEP_INGAME || g_join_in_world()) && !(hub_join_mode() && g_join == 4);  // hub-join: a hub, no expedition
     if (!g_in_exped) g_df_inv_dead = NULL;
     night_hide_frame(g_in_exped);
     if (g_in_exped) tile_log_frame();
@@ -7652,7 +7664,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     {  // a joiner's clock as the host's (owner, 2026-11-22): the same hold at 18:00 and jump to 23:00, from the host's day
        // and challenge as the joiner has taken them (df_state_sync, df_lobby_watch); the host's runs in host_expedition
         static int joined_was;
-        int joined = g_join == 4 && g_join_in_world() && !setting(S_HUB_JOIN);
+        int joined = g_join == 4 && g_join_in_world() && !hub_join_mode();
         if (joined) boss_flow_frame(!joined_was);
         joined_was = joined;
     }
@@ -7694,6 +7706,14 @@ static void step_hook(void *ctrl, void *time, int step) {
             logf("summon: the start that called the search off (%s) set back to None", STEP_NAMES[step]);
             return;
         }
+        if (g_arena_pending) {  // the menu's Arena: no expedition; the arena starts (or is called off) from the hub
+            g_arena_pending = 0;
+            ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
+            logf("arena: the expedition start (%s) set back to None", STEP_NAMES[step]);
+            arena_toggle();
+            return;
+        }
+        if (g_arena) arena_stop("an expedition is starting", 0);
         if (g_invasion_pending) {
             void **vt = *(void ***)ctrl;
             ((void (*)(void *, int))vt[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
@@ -7710,8 +7730,9 @@ static void step_hook(void *ctrl, void *time, int step) {
     } else {  // the idle step runs every frame in the Roundtable Hold
         if (g_party == PARTY_PENDING || g_party == PARTY_GUEST_WAIT || g_party == PARTY_HOST_CREATE) party_frame(ctrl);
         if (g_invasion_pending && GetTickCount() - g_request_tick > 300) toggle_search("machine stayed idle");
+        if (g_arena_pending && GetTickCount() - g_request_tick > 300) g_arena_pending = 0, arena_toggle();
         if (g_summon_stop && GetTickCount() - g_request_tick > 300) g_summon_stop = 0, logf("summon: the machine stayed idle after the call-off");
-        if (g_searching && notices_idle()) notice(g_party ? 2 : 0);
+        if ((g_searching || g_arena) && notices_idle()) notice(g_arena && g_arena < 4 ? 10 : g_arena ? -1 : g_party ? 2 : 0);
         // No lobby list requests while a join is under way: nothing to choose then, and one less
         // thing talking to Steam during the join.
         if (g_searching && !(g_join_test && (g_join == 1 || g_join == 2 || g_join == 4))) lobby_search_frame("search");
@@ -7747,17 +7768,18 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     // fall back on the chosen rows, where the game itself looks at the last one for its special row.
     int row = cursor_row(g_dialog);
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
-    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, ours = invasion || summon;
+    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
     if (choice == 1) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
+    g_arena_pending = arena;
     g_summon_stop = 0;
     g_request_tick = GetTickCount();
     // something else chosen: the party wait ends (a summon search also for Team: a new party of its own)
-    if (g_party && !g_party_host && !summon && (invasion || choice != 0 || g_summon_only)) {
-        const char *why = invasion ? "Invasion chosen" : choice != 0 ? "a solo expedition chosen" : "Team chosen";
+    if (g_party && !g_party_host && !summon && (invasion || arena || choice != 0 || g_summon_only)) {
+        const char *why = invasion ? "Invasion chosen" : arena ? "Arena chosen" : choice != 0 ? "a solo expedition chosen" : "Team chosen";
         if (g_searching) toggle_search(why);
         party_end(why);
     }
@@ -7766,9 +7788,10 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     if (g_party && g_party_host && !g_in_expedition && !ours && choice != 0) party_end("a solo expedition chosen (host)");
     if (!ours && choice < 3) g_players_choice = choice;
     if (!ours && choice == 0) party_request(self, request);
+    if ((invasion || summon) && g_arena_role) arena_stop("another target chosen", 1);
     if (summon) summon_request(self, request);
-    logf("start request: players choice %u (%s), %u target rows, row under the cursor %d, invasion %d, play as a summon %d", choice,
-         choice < 3 ? PLAYERS_MODE[choice] : "?", (unsigned)count, row, invasion, summon);
+    logf("start request: players choice %u (%s), %u target rows, row under the cursor %d, invasion %d, play as a summon %d, arena %d", choice,
+         choice < 3 ? PLAYERS_MODE[choice] : "?", (unsigned)count, row, invasion, summon, arena);
     return result;
 }
 
@@ -7787,7 +7810,7 @@ static unsigned char online_check_hook(char *request) {
     unsigned *begin = *(unsigned **)(request + REQ_ROWS_BEGIN), *end = *(unsigned **)(request + REQ_ROWS_BEGIN + 8);
     size_t count = begin && end >= begin ? (size_t)(end - begin) : 0;
     for (size_t i = 0; i < count && i < 64; i++)
-        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW) return 1;
+        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW || begin[i] == ARENA_ROW) return 1;
     if (request[REQ_PLAYERS_CHOICE] <= 1) return 1;  // Team / Solo + invaders: our own session over Steam, never the server
     return ((unsigned char (*)(void))(g_base + RVA_IS_ONLINE))();
 }
@@ -7852,6 +7875,7 @@ static void *button_text_hook(void *out, int id, char *dialog) {
     int row = cursor_row(dialog);
     if (row == INVASION_ROW) id = g_searching ? TEXT_CANCEL_INVASION : TEXT_BEGIN_INVASION;
     else if (row == SUMMON_ROW) id = g_party && g_summon_only ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;
+    else if (row == ARENA_ROW) id = g_arena ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;  // "Cancel search" / "Begin search"
     return ((void *(*)(void *, int))(g_base + RVA_MENU_TEXT_CTOR))(out, id);
 }
 static void hook_button_text(void) {
