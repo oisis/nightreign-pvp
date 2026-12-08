@@ -395,17 +395,19 @@ static void hub_rock_probe(int here) {
 }
 
 // Spectator rocks (hub-rocks): the launcher wrote them into m10_00_00_00 and their names and origins (hub / MSB frame)
-// into hub-rocks.txt next to the DLL. Once per hub visit, 5 s in, the ground ray at each origin (from 15 m above, 30 m
+// into hub-rocks.txt next to the DLL. 5 s into a hub visit and every 60 s after (dev.94 logged none of these lines;
+// each step now says where it is), the ground ray at each origin (from 15 m above, 30 m
 // down: the first thing hit, the rock's own collision if the copy has one) and 5 m from it towards the arena centre
 // (the sand next to it), in the hub frame, against the written y; the next build corrects the heights from this.
 static void hub_rocks_check(int here) {
-    static DWORD since;
-    static int done;
+    static DWORD since, next;
+    static int runs;
     if (!setting(S_HUB_ROCKS)) return;
-    if (here != 1) { since = 0, done = 0; return; }
-    if (!since) since = GetTickCount();
-    if (done || GetTickCount() - since < 5000) return;
-    done = 1;
+    if (here != 1) { since = 0; return; }
+    if (!since) since = GetTickCount() | 1, next = since + 5000, logf("hub rocks: in the hub; ground check at the rock origins in 5 s, then every 60 s");
+    if ((int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 60000;
+    logf("hub rocks: ground check %d", ++runs);
     char path[MAX_PATH], text[2048], name[32];
     next_to_dll(path, sizeof path, "hub-rocks.txt");
     FILE *f = fopen(path, "rb");
