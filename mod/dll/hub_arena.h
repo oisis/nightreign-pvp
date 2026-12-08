@@ -456,7 +456,7 @@ static void hub_rocks_check(int here) {
 }
 
 // --- Arena (the menu's Target list row ARENA_ROW; owner, 2026-12-08) --------------------------------------------------
-// A 1v1 duel on the Shore, best of three, at level 15. Matchmaking over our Steam lobbies only: the first player to
+// A 1v1 duel on the Shore, three rounds, at level 15. Matchmaking over our Steam lobbies only: the first player to
 // choose Arena searches for a lobby with proto "arena" (lobby_search_frame, role 2); none found, it hosts one in the
 // hub (the hub-host path, role 1: a session in the Roundtable Hold, the HostInitInfo gate answered, admission from role
 // 4); the next player finds it and joins it (the hub-join path: the invasion join, the map load of block 0a000000).
@@ -481,7 +481,7 @@ static void hub_rocks_check(int here) {
 //    90071613), set with the game's setter 0x1403daa70 (as the day flow's landing); the rotation is the character's
 //    own (0x1403ceb20, as 0x14060b540 reads it) with y set to face the other spot, in radians (not established);
 //  - score: each machine counts its own lost rounds and publishes them (host: lobby data, joiner: its lobby member
-//    data, key ARENA_KEY); first to 2 wins.
+//    data, key ARENA_KEY); after ARENA_ROUNDS rounds (both machines count lost + won) the more rounds won takes it.
 #define ARENA_CX 74.0f  // the ring's centre in the hub frame (RING_CENTRE_X / _Z, dy -8.5 from the Shore point)
 #define ARENA_CY -16.9f
 #define ARENA_CZ -70.1f
@@ -507,14 +507,18 @@ static void hub_rocks_check(int here) {
 #define ARENA_FLAG_SCENARIO_DUEL 10003204  // the game's own Shore duel running
 #define ARENA_NO_SPARRING 103420
 static const int ARENA_CLEARED[] = {9621, 103400, 103530, 103540, 103550};
-#define ARENA_WINS 2
+#define ARENA_ROUNDS 3  // always all three (owner, 2026-12-08: for fun); the duel goes to whoever won more
 #define ARENA_KEY "nrpvp_arena"
 static unsigned g_arena_from;  // the lobby list request count when the search began
 static DWORD g_arena_tick, g_arena_round_at, g_arena_end_at;
 static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx, g_arena_flag_was;
 static u64 g_arena_switch_to;
 static DWORD g_arena_begun, g_arena_move_at, g_arena_fade_back_at, g_arena_fade_at, g_arena_after_at;
-static int g_arena_after, g_arena_after2, g_arena_final;  // the banners after the respawn
+static int g_arena_after, g_arena_after2, g_arena_final;
+static DWORD g_arena_reshow_at;
+// The result stays ARENA_RESULT_MS (owner: 10-15 s) before the table; how long the game keeps a banner up is its
+// layout's (not read), so the two result banners are shown once more halfway.
+#define ARENA_RESULT_MS 12000  // the banners after the respawn
 static void arena_rem(char *me, int id) { ((unsigned char (*)(void *, int))(g_base + 0x3cdd40))(me, id); }
 static void arena_add(char *me, int id) { ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, id, 0); }
 static char *arena_other(void) {  // the other player's character in our world, if any
@@ -562,8 +566,8 @@ static void arena_fade(float ratio, float time, int freeze, const char *why) {
 // + 0xebd0, row id) (0x1407c52f0 shows 4200 so; the game's Shore duel shows 1060 "RIVAL FELLED" with 2007[19]). The
 // summon-message box (notice_with) took our lines in the hub (on screen priority 99) but drew nothing (dev.101).
 // Game rows: 3000 "YOU DIED", 1060 "RIVAL FELLED", 1200 "COMMENCE", 4000 "VICTORY", 4010 "DEFEAT"; ours (launcher,
-// layout of 4200): ARENA_TEXT_ROW + 0..3 the rounds (1 won 1:0, 1 lost 0:1, 2 won 1:1, 2 lost 1:1), + 4..7 the duel
-// (won 2 of 2, won 2 of 3, won 0 of 2, won 1 of 3).
+// layout of 4200): ARENA_TEXT_ROW + 0..5 the rounds (1 won 1:0, 1 lost 0:1, 2 won 2:0, 2 won 1:1, 2 lost 1:1, 2 lost
+// 0:2), + 6..9 the duel: "You won N of 3 rounds" N = 0..3 (won the duel from 2).
 #define ARENA_TEXT_ROW 9600
 static void arena_banner(int id, const char *what) {
     char *hud = *(char **)(g_base + 0x3c14a70);
@@ -659,7 +663,7 @@ static void arena_stop(const char *why, int cancelled) {
     logf("arena: over (%s), state %d role %d, score lost %d / won %d", why, was, role, g_arena_lost, g_arena_theirs);
     g_arena = ARENA_OFF;
     if (g_arena_move_at) g_arena_move_at = 0, g_arena_fade_back_at = GetTickCount() | 1;  // stopped while the screen was black
-    g_arena_fade_at = g_arena_after_at = 0;
+    g_arena_fade_at = g_arena_after_at = g_arena_reshow_at = 0;
     if (me && was == ARENA_DUEL) {
         arena_rem(me, ARENA_NODEAD), arena_rem(me, ARENA_NO_SPARRING);
         arena_weapons("duel over");
@@ -821,7 +825,7 @@ static void arena_frame(int step, int here) {
         arena_refill(me);
         arena_warp(me);
         g_arena_round_at = now, g_arena_fade_back_at = (now + 800) | 1, g_arena_after_at = (now + 1300) | 1;
-        if (g_arena_final) g_arena_end_at = (now + 1300 + 6000) | 1;
+        if (g_arena_final) g_arena_end_at = (now + 1300 + ARENA_RESULT_MS) | 1, g_arena_reshow_at = (now + 1300 + ARENA_RESULT_MS / 2) | 1;
         return;
     }
     static DWORD next_fx, next_round;
@@ -901,12 +905,12 @@ static void arena_frame(int step, int here) {
     // later black, then full HP at the start spot and the light back (the last round too); then the round's banner,
     // or the duel's result with VICTORY / DEFEAT, held 6 s before the table.
     arena_banner(i_lost ? 3000 : 1060, i_lost ? "YOU DIED: round lost" : "RIVAL FELLED: round won");
-    int final = mine >= ARENA_WINS || theirs >= ARENA_WINS;
+    int final = round >= ARENA_ROUNDS, won = theirs > mine;  // theirs = rounds we won
     if (final) {
-        g_arena_after = ARENA_TEXT_ROW + (theirs >= ARENA_WINS ? 4 + (mine == 1) : 6 + (theirs == 1)), g_arena_after2 = theirs >= ARENA_WINS ? 4000 : 4010;
-        logf("arena: the duel is decided: %s, rounds won %d of %d", theirs >= ARENA_WINS ? "won" : "lost", theirs, round);
+        g_arena_after = ARENA_TEXT_ROW + 6 + (theirs < 3 ? theirs : 3), g_arena_after2 = won ? 4000 : 4010;
+        logf("arena: the duel is decided: %s, rounds won %d of %d", won ? "won" : "lost", theirs, round);
     } else
-        g_arena_after = ARENA_TEXT_ROW + (round == 1 ? (i_lost ? 1 : 0) : (i_lost ? 3 : 2)), g_arena_after2 = 1200;
+        g_arena_after = ARENA_TEXT_ROW + (round == 1 ? (i_lost ? 1 : 0) : theirs == 2 ? 2 : theirs == 1 ? (i_lost ? 4 : 3) : 5), g_arena_after2 = 1200;
     g_arena_final = final;
     g_arena_fade_at = (now + 2000) | 1, g_arena_move_at = (now + 2700) | 1;
 }
@@ -915,6 +919,10 @@ static void arena_fade_frame(void) {  // the fade back, also after arena_stop; t
     if (g_arena_after_at && (int)(GetTickCount() - g_arena_after_at) >= 0) {
         g_arena_after_at = 0;
         if (g_arena == ARENA_DUEL) arena_banner(g_arena_after2, g_arena_final ? "VICTORY / DEFEAT" : "COMMENCE"), arena_banner(g_arena_after, g_arena_final ? "the duel's result" : "the round's result");
+    }
+    if (g_arena_reshow_at && (int)(GetTickCount() - g_arena_reshow_at) >= 0) {
+        g_arena_reshow_at = 0;
+        if (g_arena == ARENA_DUEL) arena_banner(g_arena_after2, "VICTORY / DEFEAT again"), arena_banner(g_arena_after, "the duel's result again");
     }
 }
 

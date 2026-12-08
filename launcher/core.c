@@ -105,17 +105,19 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131195, "Searching for an opponent...", "Szukanie przeciwnika..."},
     {131196, "Arena search cancelled", "Anulowano szukanie przeciwnika"},
     {131197, "Arena", "Arena"},
-    {131198, "A duel on the Shore of the Roundtable Hold, best of three.\nBoth fighters at level 15.",
-             "Pojedynek na Wybrze\xc5\xbcu Twierdzy, do dw\xc3\xb3" "ch wygranych.\nObaj walcz\xc4\x85" "cy na poziomie 15."},
+    {131198, "A duel on the Shore of the Roundtable Hold, three rounds.\nBoth fighters at level 15.",
+             "Pojedynek na Wybrze\xc5\xbcu Twierdzy, trzy rundy.\nObaj walcz\xc4\x85" "cy na poziomie 15."},
     // the result banners (FeTextEffectParam rows ARENA_TEXT_ROW.., text = these, in order)
     {131199, "Round 1 won (1:0)", "Runda 1 wygrana (1:0)"},
     {131200, "Round 1 lost (0:1)", "Runda 1 przegrana (0:1)"},
-    {131201, "Round 2 won (1:1)", "Runda 2 wygrana (1:1)"},
-    {131202, "Round 2 lost (1:1)", "Runda 2 przegrana (1:1)"},
-    {131203, "You won 2 of 2 rounds\nYou won the duel", "Wygrane rundy: 2 z 2\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
-    {131204, "You won 2 of 3 rounds\nYou won the duel", "Wygrane rundy: 2 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
-    {131205, "You won 0 of 2 rounds\nYou lost the duel", "Wygrane rundy: 0 z 2\nPrzegra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131201, "Round 2 won (2:0)", "Runda 2 wygrana (2:0)"},
+    {131202, "Round 2 won (1:1)", "Runda 2 wygrana (1:1)"},
+    {131203, "Round 2 lost (1:1)", "Runda 2 przegrana (1:1)"},
+    {131204, "Round 2 lost (0:2)", "Runda 2 przegrana (0:2)"},
+    {131205, "You won 0 of 3 rounds\nYou lost the duel", "Wygrane rundy: 0 z 3\nPrzegra\xc5\x82" "e\xc5\x9b pojedynek"},
     {131206, "You won 1 of 3 rounds\nYou lost the duel", "Wygrane rundy: 1 z 3\nPrzegra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131207, "You won 2 of 3 rounds\nYou won the duel", "Wygrane rundy: 2 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131208, "You won 3 of 3 rounds\nYou won the duel", "Wygrane rundy: 3 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
 };
 #define OUR_TEXT_COUNT (sizeof OUR_TEXT / sizeof *OUR_TEXT)
 // Our item's texts (item_dlc01.msgbnd: GoodsName / GoodsInfo / GoodsCaption, id = the goods id). The caption names no
@@ -1089,12 +1091,12 @@ static buf param_insert_range(buf p, int template_id, int first_id, u32 n, u64 s
 #define CHALLENGE_ICON 21990
 #define CHALLENGE_PRICE 15000
 // The Arena's result banners: FeTextEffectParam (row 0x20 bytes: +4 textId, a CL_MenuText line, as every game row's
-// text is: 336008 "RIVAL FELLED", 423100 "The Night's tide grows stronger", ...) rows ARENA_TEXT_ROW.. +7, copies of
-// row 4200 (layout 4200, the sentence-sized banner of 423100), text 131199.. +7. The DLL shows them with the game's
+// text is: 336008 "RIVAL FELLED", 423100 "The Night's tide grows stronger", ...) rows ARENA_TEXT_ROW.. + ARENA_TEXT_COUNT - 1, copies of
+// row 4200 (layout 4200, the sentence-sized banner of 423100), text 131199.. in order. The DLL shows them with the game's
 // call (0x1408b4c30, as 0x1407c52f0 shows 4200). Not found: the banners are left out, nothing else changes.
 #define FE_TEXT_PARAM "\\FeTextEffectParam.param"
 #define ARENA_TEXT_ROW 9600
-#define ARENA_TEXT_COUNT 8
+#define ARENA_TEXT_COUNT 10
 static buf arena_text_rows(buf p) {
     buf cur = bnd4_copy(p);
     for (int i = 0; cur.p && i < ARENA_TEXT_COUNT; i++) {
