@@ -485,8 +485,11 @@ static void hub_rocks_check(int here) {
 #define ARENA_CY -16.9f
 #define ARENA_CZ -70.1f
 #define ARENA_SPOT 10.0f
-#define ARENA_FIRE 16.0f  // the inner flames (RING_RADIUS): from here on the flames burn
-#define ARENA_OUT 17.0f   // past the outer flames (16.5) and half a metre: out of the ring, the round is lost
+// The flames' damage edges, in metres from the centre (arena-burn-from / arena-death-at, read again every 2 s): the
+// effect 807011's drawn width is not read (its FXR), and dev.100 at 16.0 / 17.0 burned only deep inside the visible
+// flames (owner), so the built-in values are wider and tuned live: ARENA_FIRE / ARENA_OUT are only the defaults.
+#define ARENA_FIRE 14.5f
+#define ARENA_OUT 18.5f
 #define ARENA_BURN_PCT 10 // HP lost per half second in the flames, percent of max HP (SpEffect 99811 never stayed on in the hub, dev.98)
 #define ARENA_NODEAD 90071614
 // How the game itself runs a fight in the hub: its Shore duel (m10 event 100009303, scenario 4) sets event flag
@@ -541,6 +544,26 @@ static void arena_refill(char *me) {
 // The table: LobbyMenuParam 1000 (text 102000, the hub travel menu's first row) moves the player to point 10002200
 // ("マッチングメニュー用ワープポイント", MSB 1.8 10.7 69.0), the expedition table. Placed there the same way as the spots.
 static const float ARENA_TABLE[3] = {1.8f, 10.7f + 1, 69.0f};
+#define ARENA_TABLE_POINT 10002200
+// The fade is the one event 2004[77] makes (the game's Shore duel 100009303 uses it in the hub): case 0x1405891e4 ->
+// 0x14061d490(*(0x143c117c8)+8, {colour 0x14015de60(.., 8), ratio}, time, freeze, delay), which hands the colour and
+// time to the fade manager *(0x143c1abc0) (0x140c794c0, layer 6) and keeps +0x30 (ratio > 0), +0x28 (freeze), +0x2c
+// (delay) in its object: df_fade makes the same call. Logged as an arena line with that object read back.
+static void arena_fade(float ratio, float time, int freeze, const char *why) {
+    char *m = *(char **)(g_base + 0x3c117c8), *o = m && !IsBadReadPtr(m + 8, 8) ? *(char **)(m + 8) : NULL;
+    df_fade(ratio, time, freeze);
+    if (!o || IsBadReadPtr(o, 0x34)) return (void)logf("arena: fade %s (%s): NO fade object (*(0x143c117c8) %p)", ratio > 0 ? "to black" : "back", why, (void *)m);
+    logf("arena: fade %s over %.1f s (%s): object +0x30 %u +0x28 %u +0x2c %.2f, fade manager %s", ratio > 0 ? "to black" : "back", time, why,
+         (unsigned char)o[0x30], (unsigned char)o[0x28], *(float *)(o + 0x2c), *(void **)(g_base + 0x3c1abc0) ? "there" : "NOT there");
+}
+static DWORD g_arena_notice_check;
+static void arena_notice(int id, const char *arg) {  // our notice, logged as an arena line (the notice line itself is not a key line)
+    char *q = summon_queue();
+    notice_with(id, arg);
+    g_arena_notice_check = (GetTickCount() + 1000) | 1;
+    logf("arena: notice %d (%s) queued: on screen priority %d, waiting %d", id, arg ? arg : "", q ? *(short *)(q + SMQ_CURRENT_PRIORITY) : -2,
+         q ? *(int *)(q + SMQ_WAITING_COUNT) : -1);
+}
 static void arena_place(char *me, const float *local, int turn, float yaw, const char *what) {  // turn 0: own rotation kept
     float before[3] = {0, 0, 0};
     _Alignas(16) float pos[4] = {0, 0, 0, 0}, rot[4] = {0, 0, 0, 0};
@@ -556,6 +579,15 @@ static void arena_place(char *me, const float *local, int turn, float yaw, const
     ((void (*)(char *, float *, float *))(g_base + 0x3daa70))(me, pos, rot);
     logf("arena: warped to %s (hub frame %.1f %.1f %.1f = now %.1f %.1f %.1f; before %.1f %.1f %.1f), rotation y %.3f -> %.3f", what,
          local[0], local[1], local[2], pos[0], pos[1], pos[2], before[0], before[1], before[2], was, rot[1]);
+}
+// To the table with the game's own warp to a point, the path of 2004[41] "Issue Short Warp Request" (0x1405f1a00(&10000,
+// &entity, 1); the day flow's warp, and the game's Shore duel moves the player with that instruction); the raw placement
+// (dev.100: unloaded surroundings seen) only if the point manager does not know the point.
+static void arena_to_table(char *me) {
+    int who = 10000, dest = ARENA_TABLE_POINT, known = df_point_known(dest);
+    unsigned char got = known ? (unsigned char)((unsigned long long (*)(int *, int *, char))(g_base + 0x5f1a00))(&who, &dest, 1) : 0;
+    logf("arena: to the expedition table with the game's warp (point %d): point %s, %s", dest, known ? "known" : "NOT known", got ? "done" : "not done");
+    if (!got) arena_place(me, ARENA_TABLE, 0, 0, "the expedition table (placed, the game's warp did not take it)");
 }
 static void arena_warp(char *me) {
     int north = g_arena_role != 2;
@@ -609,7 +641,7 @@ static void arena_duel_begin(const char *why) {
     arena_publish();
     arena_warp(me);
     g_arena_round_at = g_arena_begun = GetTickCount() | 1;
-    notice_with(131203, NULL);
+    arena_notice(131203, NULL);
     logf("arena: duel begins (%s; role %s): hub effects before 9621 %d 103400 %d; flag %d %d -> %d (effects added now show from the next frame)",
          why, g_arena_role == 1 ? "host" : g_arena_role == 2 ? "joiner" : "solo", g_arena_hub_fx & 1, g_arena_hub_fx >> 1 & 1, ARENA_FLAG_FIGHT,
          g_arena_flag_was, two_flag(ARENA_FLAG_FIGHT, 0, 0));
@@ -763,13 +795,13 @@ static void arena_frame(int step, int here) {
     }
     if (g_arena_end_at) {  // decided: the result on screen 6 s, then black, the table, the end, the fade back (arena_fade_frame)
         if ((int)(now - g_arena_end_at) >= 0 && !g_arena_move_at) {
-            df_fade(1.0f, 0.5f, 1);
-            g_arena_move_at = (now + 600) | 1;
+            arena_fade(1.0f, 1.0f, 1, "the duel is decided: to the table");
+            g_arena_move_at = (now + 1200) | 1;
         } else if (g_arena_move_at && (int)(now - g_arena_move_at) >= 0) {
             g_arena_move_at = 0;
-            if (me && g_arena_role != 2) arena_place(me, ARENA_TABLE, 0, 0, "the expedition table (point 10002200)");
+            if (me && g_arena_role != 2) arena_to_table(me);
             arena_stop("the duel is decided", 0);
-            g_arena_fade_back_at = (now + 400) | 1;
+            g_arena_fade_back_at = (now + 1500) | 1;  // the game's warp streams the table's surroundings in first
         }
         return;
     }
@@ -779,7 +811,7 @@ static void arena_frame(int step, int here) {
         g_arena_move_at = 0;
         arena_refill(me);
         arena_warp(me);
-        g_arena_round_at = now, g_arena_fade_back_at = (now + 400) | 1;
+        g_arena_round_at = now, g_arena_fade_back_at = (now + 800) | 1;
         return;
     }
     static DWORD next_fx, next_round;
@@ -815,7 +847,20 @@ static void arena_frame(int step, int here) {
     // first step into the flames burns ARENA_BURN_PCT of max HP at once, then every half second; past them HP 1, which
     // the round check below counts as a lost round.
     {
-        static DWORD next_burn;
+        static DWORD next_burn, next_read, next_dist;
+        static float fire = ARENA_FIRE, out = ARENA_OUT;
+        if ((int)(now - next_read) >= 0) {
+            next_read = now + 2000;
+            char path[MAX_PATH], text[4096];
+            next_to_dll(path, sizeof path, "test-settings.toml");
+            FILE *f = fopen(path, "rb");
+            size_t n = f ? fread(text, 1, sizeof text, f) : 0;
+            if (f) fclose(f);
+            float a = cfg_num(text, n, "arena-burn-from", ARENA_FIRE, 5, 40), b = cfg_num(text, n, "arena-death-at", ARENA_OUT, 5, 60);
+            if (b <= a) b = a + 0.5f;
+            if (a != fire || b != out) logf("arena: flame edges now: burn from %.2f m, death past %.2f m", a, b);
+            fire = a, out = b;
+        }
         char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
         _Alignas(16) float w[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
         unsigned block = HUB_BLOCK;
@@ -823,8 +868,9 @@ static void arena_frame(int step, int here) {
         if (m && *m && pd && !IsBadReadPtr(pd, 0x20) && df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
             float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ, d = __builtin_sqrtf(dx * dx + dz * dz);
             int *hp = (int *)(*m + 0x140), was = *hp, burn = *(int *)(pd + 0x18) * ARENA_BURN_PCT / 100;
-            if (d <= ARENA_FIRE) next_burn = 0;
-            else if (d > ARENA_OUT && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
+            if (d > 12 && d < 20 && (int)(now - next_dist) >= 0) next_dist = now + 250, logf("arena: ring distance %.2f m (HP %d)", d, was);
+            if (d <= fire) next_burn = 0;
+            else if (d > out && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
             else if (was > 1 && (!next_burn || (int)(now - next_burn) >= 0)) {
                 *hp = was - burn > 1 ? was - burn : 1;
                 if (!next_burn) logf("arena: into the flames (%.1f m): HP %d -> %d at once, then every 0.5 s", d, was, *hp);
@@ -846,18 +892,24 @@ static void arena_frame(int step, int here) {
     if (mine >= ARENA_WINS || theirs >= ARENA_WINS) {
         snprintf(arg, sizeof arg, "%d:%d", theirs, mine);
         clear_notices();  // dev.99: the result waited behind the round notice (one at a time, ~6 s) and the end's clear took it
-        notice_with(theirs >= ARENA_WINS ? 131201 : 131202, arg);
+        arena_notice(theirs >= ARENA_WINS ? 131201 : 131202, arg);
+        logf("arena: the duel is decided: %s (%s)", theirs >= ARENA_WINS ? "won" : "lost", arg);
         arena_refill(me);
         g_arena_end_at = (now + 6000) | 1;
         return;
     }
     clear_notices();
-    notice_with(i_lost ? 131200 : 131199, arg);
-    df_fade(1.0f, 0.5f, 1);  // as the game's own Shore duel moves the player: Fade to Black 1.0, the warp, Fade to Black 0.0
-    g_arena_move_at = (now + 600) | 1;
+    arena_notice(i_lost ? 131200 : 131199, arg);
+    arena_fade(1.0f, 0.5f, 1, "between rounds");  // as the game's own Shore duel moves the player: Fade to Black 1.0, the warp, 0.0
+    g_arena_move_at = (now + 1000) | 1;
 }
 static void arena_fade_frame(void) {  // the fade back, also after arena_stop
-    if (g_arena_fade_back_at && (int)(GetTickCount() - g_arena_fade_back_at) >= 0) g_arena_fade_back_at = 0, df_fade(0.0f, 0.5f, 0);
+    if (g_arena_fade_back_at && (int)(GetTickCount() - g_arena_fade_back_at) >= 0) g_arena_fade_back_at = 0, arena_fade(0.0f, 0.5f, 0, "back");
+    if (g_arena_notice_check && (int)(GetTickCount() - g_arena_notice_check) >= 0) {  // a second later: did the box take it
+        char *q = summon_queue();
+        g_arena_notice_check = 0;
+        logf("arena: notice 1 s later: on screen priority %d, waiting %d", q ? *(short *)(q + SMQ_CURRENT_PRIORITY) : -2, q ? *(int *)(q + SMQ_WAITING_COUNT) : -1);
+    }
 }
 
 // A duel cut short (the game closed mid-duel) would leave ARENA_FLAG_FIGHT on, and 9621 would no longer come back around
