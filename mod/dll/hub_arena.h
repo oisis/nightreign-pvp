@@ -827,9 +827,11 @@ static void arena_frame(int step, int here) {
 // the Sparring Grounds: once per hub visit with no duel and the game's own Shore duel not running, it is put off.
 static void arena_flag_check(void) {
     static int visit_done;
+    static DWORD since;  // 5 s in the hub first: the hub's flag blocks are laid out at its map load
     int here = hub_here();
-    if (here != 1) { visit_done = here == 0 ? 0 : visit_done; return; }
-    if (visit_done || g_arena == ARENA_DUEL) return;
+    if (here != 1) { since = 0, visit_done = here == 0 ? 0 : visit_done; return; }
+    if (!since) since = GetTickCount() | 1;
+    if (visit_done || GetTickCount() - since < 5000 || g_arena == ARENA_DUEL) return;
     visit_done = 1;
     if (two_flag(ARENA_FLAG_FIGHT, 0, 0) == 1 && two_flag(ARENA_FLAG_SCENARIO_DUEL, 0, 0) == 0)
         two_flag(ARENA_FLAG_FIGHT, 1, 0), logf("arena: flag %d was left on (no duel running): put off", ARENA_FLAG_FIGHT);
