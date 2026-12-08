@@ -157,24 +157,39 @@ static const float RING_OFFSET[3] = {50.0f, -8.5f, -35.0f};  // the owner's afte
 // the hit plus hub-fire-lift (m, default 0). No hit: the planned height (Shore + dy) as before.
 #define RING_RAY_UP   10.0f
 #define RING_RAY_DOWN 30.0f
-static float hub_fire_read(float off[3], float *lift) {  // offsets into off, hub-fire-lift; returns hub-fire-renew-ms, 0 when not set
+// Height (owner, dev.90: "taller"). Two ways, both read live, so the owner can pick in one run:
+//  - scale: 0x140ed60c0 copies the whole 4x4 matrix as it is into a CS::CSFD4LocationMtx44Entity (0x140c80f50) and hands
+//    that to the effect (vt +0x98, 0x140ed8180); whether the effect system keeps a scale in it is not readable here, so
+//    the basis vectors get hub-fire-scale-xz (x, z) and hub-fire-scale-y (y) and the owner looks;
+//  - layers: hub-fire-layers more flames per segment, each hub-fire-layer-step m above the last (surely visible).
+typedef struct {
+    float off[3], lift, renew_ms, scale_y, scale_xz, step;
+    int layers;
+} ring_cfg;
+static float cfg_num(const char *t, size_t n, const char *key, float def, float lo, float hi) {
+    char v[64];
+    float x = settings_text(t, n, key, v, sizeof v) && *v ? (float)atof(v) : def;
+    return x >= lo && x <= hi ? x : def;
+}
+static void hub_fire_read(ring_cfg *r) {
     static const char *const key[3] = {"hub-fire-dx", "hub-fire-dy", "hub-fire-dz"};
-    char path[MAX_PATH], text[4096], v[64];
+    char path[MAX_PATH], text[4096];
     next_to_dll(path, sizeof path, "test-settings.toml");
     FILE *f = fopen(path, "rb");
     size_t n = f ? fread(text, 1, sizeof text, f) : 0;
     if (f) fclose(f);
-    for (int i = 0; i < 3; i++) {
-        off[i] = settings_text(text, n, key[i], v, sizeof v) && *v ? (float)atof(v) : RING_OFFSET[i];
-        if (off[i] > 200 || off[i] < -200) off[i] = RING_OFFSET[i];
-    }
-    *lift = settings_text(text, n, "hub-fire-lift", v, sizeof v) && *v ? (float)atof(v) : 0;
-    if (*lift > 20 || *lift < -20) *lift = 0;
-    float ms = settings_text(text, n, "hub-fire-renew-ms", v, sizeof v) && *v ? (float)atof(v) : 0;
-    return ms >= 50 && ms <= 30000 ? ms : 0;
+    memset(r, 0, sizeof *r);
+    for (int i = 0; i < 3; i++) r->off[i] = cfg_num(text, n, key[i], RING_OFFSET[i], -200, 200);
+    r->lift = cfg_num(text, n, "hub-fire-lift", 0, -20, 20);
+    r->renew_ms = cfg_num(text, n, "hub-fire-renew-ms", 0, 50, 30000);  // 0: not set
+    r->scale_y = cfg_num(text, n, "hub-fire-scale-y", 2.0f, 0.1f, 10);
+    r->scale_xz = cfg_num(text, n, "hub-fire-scale-xz", 1.0f, 0.1f, 10);
+    r->layers = (int)cfg_num(text, n, "hub-fire-layers", 1, 0, 5);
+    r->step = cfg_num(text, n, "hub-fire-layer-step", 1.5f, 0, 10);
 }
 static void hub_fire_frame(int here) {
-    static float off[3], lift, renew_ms, timer[RING_POINTS], hit_lo, hit_hi;
+    static ring_cfg cfg;
+    static float timer[RING_POINTS], hit_lo, hit_hi;
     static int hits, misses;
     static DWORD next_read, last_tick, kept_at, next_sum;
     static void *kept;
@@ -193,13 +208,15 @@ static void hub_fire_frame(int here) {
     float gmin = pa ? *(float *)(pa + 0x338) : -1, gmax = pa ? *(float *)(pa + 0x33c) : -1;
     int game_ok = gmin >= 0.05f && gmax >= gmin && gmax <= 30;
     if (!on || (int)(now - next_read) >= 0) {
-        float o[3], l, r = hub_fire_read(o, &l);
+        ring_cfg r;
+        hub_fire_read(&r);
         next_read = now + 2000;
-        if (!on || memcmp(o, off, sizeof o) || r != renew_ms || l != lift) {
-            memcpy(off, o, sizeof off), renew_ms = r, lift = l;
-            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point, lift %.1f over the ground; renewal %s (play area +0x338 %.3f +0x33c %.3f, "
-                 "ray filter +0x328 %u)", on ? "settings changed" : "ring on", off[0], off[1], off[2], lift,
-                 r ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)", gmin, gmax, pa ? *(unsigned *)(pa + 0x328) : 0);
+        if (!on || memcmp(&r, &cfg, sizeof r)) {
+            cfg = r;
+            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point, lift %.1f over the ground; scale y %.2f xz %.2f; %d extra layer(s) %.1f m "
+                 "apart; renewal %s (play area +0x338 %.3f +0x33c %.3f, ray filter +0x328 %u)", on ? "settings changed" : "ring on", cfg.off[0], cfg.off[1],
+                 cfg.off[2], cfg.lift, cfg.scale_y, cfg.scale_xz, cfg.layers, cfg.step,
+                 cfg.renew_ms ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)", gmin, gmax, pa ? *(unsigned *)(pa + 0x328) : 0);
         }
         if (!on) on = 1, spawns = 0, memset(timer, 0, sizeof timer);
     }
@@ -209,7 +226,7 @@ static void hub_fire_frame(int here) {
             logf("hub fire test: kept effect %lu ms after its spawn: references %d, over-test %d", now - kept_at, r, t), kept_r = r, kept_t = t;
     }
     unsigned block = HUB_BLOCK;
-    float local[3] = {SHORE_MSB[0] + off[0], SHORE_MSB[1] + off[1], SHORE_MSB[2] + off[2]};
+    float local[3] = {SHORE_MSB[0] + cfg.off[0], SHORE_MSB[1] + cfg.off[1], SHORE_MSB[2] + cfg.off[2]};
     _Alignas(16) float c[4];
     char *mgr = *(char **)(g_base + 0x3c2a098), *extra = *(char **)(g_base + 0x39b5e90);
     if (!mgr || !extra || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(c, local, &block)) return;
@@ -218,8 +235,8 @@ static void hub_fire_frame(int here) {
         if ((timer[i] -= dt) < 0) {
             rnd = rnd * 1103515245u + 12345u;
             float u = (rnd >> 8 & 0xffff) / 65535.0f;
-            timer[i] = renew_ms ? renew_ms / 1000 : game_ok ? gmin + (gmax - gmin) * u : 2.0f;
-            _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            timer[i] = cfg.renew_ms ? cfg.renew_ms / 1000 : game_ok ? gmin + (gmax - gmin) * u : 2.0f;
+            _Alignas(16) float m[16] = {cfg.scale_xz, 0, 0, 0, 0, cfg.scale_y, 0, 0, 0, 0, cfg.scale_xz, 0, 0, 0, 0, 1};
             m[12] = c[0] + RING_RADIUS * (float)cs, m[13] = c[1], m[14] = c[2] + RING_RADIUS * (float)sn;
             char *pw = *(char **)(g_base + 0x3c1e028);
             pw = pw && !IsBadReadPtr(pw + 0x98, 8) ? *(char **)(pw + 0x98) : NULL;
@@ -230,20 +247,24 @@ static void hub_fire_frame(int here) {
                 ((void *(*)(char *, unsigned *, unsigned, float *, float *, float *, float *, unsigned *))(g_base + 0xdac580))(
                     pw, &hit, *(unsigned *)(pa + 0x328), from, by, at, nrm, &other);
                 if (at[1] < 1e29f) {
-                    m[13] = at[1] + lift, hits++;
+                    m[13] = at[1] + cfg.lift, hits++;
                     float rel = at[1] - c[1];
                     if (hits == 1 || rel < hit_lo) hit_lo = rel;
                     if (hits == 1 || rel > hit_hi) hit_hi = rel;
                 } else misses++;
             } else misses++;
-            void *ref = NULL;
-            unsigned id = 807011;
-            ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
-            if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++;
-            if (i == 0 && ref) {  // segment 0: keep the newest for the measurement
-                if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
-                kept = ref, kept_at = now, kept_r = kept_t = -9;
-            } else ((void (*)(void **))(g_base + 0x2577b0))(&ref);
+            float ground = m[13];
+            for (int k = 0; k <= cfg.layers; k++) {  // layer 0 on the ground, the others above it
+                m[13] = ground + k * cfg.step;
+                void *ref = NULL;
+                unsigned id = 807011;
+                ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
+                if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++;
+                if (i == 0 && k == 0 && ref) {  // segment 0: keep the newest for the measurement
+                    if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
+                    kept = ref, kept_at = now, kept_r = kept_t = -9;
+                } else ((void (*)(void **))(g_base + 0x2577b0))(&ref);
+            }
         }
         double t = cs * step_c - sn * step_s;
         sn = sn * step_c + cs * step_s, cs = t;
