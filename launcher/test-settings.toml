@@ -15,8 +15,9 @@ hub-join = false          # test, hub join measurement (joining machine): Invasi
 hub-duel = false          # test, with hub-join: the joiner is hostile (red, team 16) in the host's Roundtable Hold
 hub-fire-test = false     # test: a ring of the fire-ring border effect (24 points, 16 m) near the Shore, always on in the hub
 # hub-fire-dx = 50        # test, with hub-fire-test: the ring's centre from the Shore point in metres along the hub's x (signed; built in: 50)
-# hub-fire-dy = -5        # the same along y (height; built in: -5)
-# hub-fire-dz = -40       # the same along z (built in: -40); these are also read again during play from work/native/test-settings.toml
+# hub-fire-dy = -8.5      # the same along y (height; built in: -8.5); the flames stand on the ground, this is only where the ground is looked for
+# hub-fire-dz = -35       # the same along z (built in: -35); these are also read again during play from work/native/test-settings.toml
+# hub-fire-lift = 0       # each flame this many metres over the ground under it (built in: 0)
 # hub-fire-renew-ms = 2000  # how often each flame is spawned again (built in: the game's own range, else 2000)
 voice-loopback = false    # test: voice chat plays your own voice back to you (push-to-talk key held), no network
 voice-pad = 0             # voice chat: XInput pad button for push-to-talk, 1..16 = bit 0..15 of the buttons (9 LB, 10 RB, 13 A); 0 = none

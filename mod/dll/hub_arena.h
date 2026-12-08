@@ -148,8 +148,16 @@ static void hub_join_frame(int here) {
 #define RING_POINTS 24
 #define RING_RADIUS 16.0f
 static const float SHORE_MSB[3] = {24.0f, -8.4f, -35.1f};  // MSB of m10_00_00_00, region 10002208 (analysis/16)
-static const float RING_OFFSET[3] = {50.0f, -5.0f, -40.0f};  // the owner's after the dev.88 run (dx, dy, dz)
-static float hub_fire_read(float off[3]) {  // offsets into off; returns hub-fire-renew-ms, 0 when not set
+static const float RING_OFFSET[3] = {50.0f, -8.5f, -35.0f};  // the owner's after the dev.89 run (dx, dy, dz)
+// Ground (owner, dev.89: the ground slopes, the south edge 2 m too high, the north 1 m too low). The game's border puts
+// each flame on the ground with a ray straight down per segment (0x140695099..0x1406950b5): 0x140dac580(physics world
+// *(*(0x143c1e028) + 0x98), u32 *hit (0xffffff when nothing is hit), u32 filter (play area +0x328), float4 *start,
+// float4 *delta, float4 *hit position, float4 *normal, u32 *other); the hit position goes into the effect's matrix
+// (0x14068e3d0). The same here: from RING_RAY_UP m above the planned height, RING_RAY_DOWN m down; the flame stands at
+// the hit plus hub-fire-lift (m, default 0). No hit: the planned height (Shore + dy) as before.
+#define RING_RAY_UP   10.0f
+#define RING_RAY_DOWN 30.0f
+static float hub_fire_read(float off[3], float *lift) {  // offsets into off, hub-fire-lift; returns hub-fire-renew-ms, 0 when not set
     static const char *const key[3] = {"hub-fire-dx", "hub-fire-dy", "hub-fire-dz"};
     char path[MAX_PATH], text[4096], v[64];
     next_to_dll(path, sizeof path, "test-settings.toml");
@@ -160,11 +168,14 @@ static float hub_fire_read(float off[3]) {  // offsets into off; returns hub-fir
         off[i] = settings_text(text, n, key[i], v, sizeof v) && *v ? (float)atof(v) : RING_OFFSET[i];
         if (off[i] > 200 || off[i] < -200) off[i] = RING_OFFSET[i];
     }
+    *lift = settings_text(text, n, "hub-fire-lift", v, sizeof v) && *v ? (float)atof(v) : 0;
+    if (*lift > 20 || *lift < -20) *lift = 0;
     float ms = settings_text(text, n, "hub-fire-renew-ms", v, sizeof v) && *v ? (float)atof(v) : 0;
     return ms >= 50 && ms <= 30000 ? ms : 0;
 }
 static void hub_fire_frame(int here) {
-    static float off[3], renew_ms, timer[RING_POINTS];
+    static float off[3], lift, renew_ms, timer[RING_POINTS], hit_lo, hit_hi;
+    static int hits, misses;
     static DWORD next_read, last_tick, kept_at, next_sum;
     static void *kept;
     static int kept_r = -9, kept_t = -9, spawns, on;
@@ -182,13 +193,13 @@ static void hub_fire_frame(int here) {
     float gmin = pa ? *(float *)(pa + 0x338) : -1, gmax = pa ? *(float *)(pa + 0x33c) : -1;
     int game_ok = gmin >= 0.05f && gmax >= gmin && gmax <= 30;
     if (!on || (int)(now - next_read) >= 0) {
-        float o[3], r = hub_fire_read(o);
+        float o[3], l, r = hub_fire_read(o, &l);
         next_read = now + 2000;
-        if (!on || memcmp(o, off, sizeof o) || r != renew_ms) {
-            memcpy(off, o, sizeof off), renew_ms = r;
-            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point; renewal %s (play area +0x338 %.3f +0x33c %.3f)",
-                 on ? "settings changed" : "ring on", off[0], off[1], off[2], r ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)",
-                 gmin, gmax);
+        if (!on || memcmp(o, off, sizeof o) || r != renew_ms || l != lift) {
+            memcpy(off, o, sizeof off), renew_ms = r, lift = l;
+            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point, lift %.1f over the ground; renewal %s (play area +0x338 %.3f +0x33c %.3f, "
+                 "ray filter +0x328 %u)", on ? "settings changed" : "ring on", off[0], off[1], off[2], lift,
+                 r ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)", gmin, gmax, pa ? *(unsigned *)(pa + 0x328) : 0);
         }
         if (!on) on = 1, spawns = 0, memset(timer, 0, sizeof timer);
     }
@@ -210,6 +221,21 @@ static void hub_fire_frame(int here) {
             timer[i] = renew_ms ? renew_ms / 1000 : game_ok ? gmin + (gmax - gmin) * u : 2.0f;
             _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
             m[12] = c[0] + RING_RADIUS * (float)cs, m[13] = c[1], m[14] = c[2] + RING_RADIUS * (float)sn;
+            char *pw = *(char **)(g_base + 0x3c1e028);
+            pw = pw && !IsBadReadPtr(pw + 0x98, 8) ? *(char **)(pw + 0x98) : NULL;
+            if (pw && pa) {  // the game's ground ray
+                _Alignas(16) float from[4] = {m[12], c[1] + RING_RAY_UP, m[14], 0}, by[4] = {0, -RING_RAY_UP - RING_RAY_DOWN, 0, 0}, at[4], nrm[4];
+                unsigned hit = 0xffffff, other = 0;
+                at[1] = 1e30f;
+                ((void *(*)(char *, unsigned *, unsigned, float *, float *, float *, float *, unsigned *))(g_base + 0xdac580))(
+                    pw, &hit, *(unsigned *)(pa + 0x328), from, by, at, nrm, &other);
+                if (at[1] < 1e29f) {
+                    m[13] = at[1] + lift, hits++;
+                    float rel = at[1] - c[1];
+                    if (hits == 1 || rel < hit_lo) hit_lo = rel;
+                    if (hits == 1 || rel > hit_hi) hit_hi = rel;
+                } else misses++;
+            } else misses++;
             void *ref = NULL;
             unsigned id = 807011;
             ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
@@ -227,8 +253,9 @@ static void hub_fire_frame(int here) {
         float p[3] = {0, 0, 0};
         char *me = local_player();
         int have = me && df_chr_pos(me, p);
-        logf("hub fire test: %d effects spawned so far; centre hub-frame %.1f %.1f %.1f = now %.1f %.1f %.1f; us now %s%.1f %.1f %.1f", spawns, local[0],
-             local[1], local[2], c[0], c[1], c[2], have ? "" : "(none) ", p[0], p[1], p[2]);
+        logf("hub fire test: %d effects spawned so far; centre hub-frame %.1f %.1f %.1f = now %.1f %.1f %.1f; us now %s%.1f %.1f %.1f; ground rays: %d hit "
+             "(ground %.1f..%.1f m from the planned height), %d missed", spawns, local[0], local[1], local[2], c[0], c[1], c[2], have ? "" : "(none) ", p[0],
+             p[1], p[2], hits, hit_lo, hit_hi, misses);
     }
 }
 
