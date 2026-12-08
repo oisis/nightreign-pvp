@@ -422,8 +422,9 @@ static void hub_rocks_check(int here) {
     for (char *line = text; *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
-        float x, y, z;
-        if (sscanf(line, "%31s %f %f %f", name, &x, &y, &z) == 4) {
+        int cx, cy, cz;  // centimetres (dev.95: the launcher's locale wrote "94,19", which "%f" read as 94)
+        if (sscanf(line, "%31s %d %d %d", name, &cx, &cy, &cz) == 4) {
+            float x = cx / 100.0f, y = cy / 100.0f, z = cz / 100.0f;
             float gy[2] = {0, 0};
             unsigned id[2] = {0, 0};
             int got[2] = {0, 0};
@@ -447,6 +448,7 @@ static void hub_rocks_check(int here) {
                  "centre: %s%.1f (%+.1f m against the written y, id %08x)", name, x, y, z, got[0] ? "" : "none ", gy[0], gy[0] - y, id[0],
                  got[1] ? "" : "none ", gy[1], gy[1] - y, id[1]);
         }
+        else logf("hub rocks: line not read: '%.60s'", line);
         if (!end) break;
         line = end + 1;
     }

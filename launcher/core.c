@@ -2332,26 +2332,26 @@ static int map_tables(buf bundle, int index[4], buf maps[4]) {
 }
 
 static buf camp_variation_rows(buf p);  // with the camp scripts below
-// hub-rocks: the copied rocks showed but had no collision (dev.94). AssetEnvironmentGeometryParam +0xc hitCreateType,
-// "static asset hit construction" (paramdef: ignored for dynamic assets), is 1 for AEG574_206 and AEG574_734 (static,
-// behaviorType +0xd 1). What we saw: every hit on those rocks (and on the sand) is in the 0x01xxxxxx class with a
-// varying second output, like one big mesh (the map's collision, which the asset's MSB field +0x48 links: h000500);
-// a flat asset of hitCreateType 2 (AEG574_671_7569) was hit as 0x04000330 with a constant second output, a body of its
-// own. So (from the data, not from code) type 1 = the hit baked into the map's collision, which our copies are not in;
-// type 2 = the asset builds its own. Both rows go to 2 (the originals too: their own hit lies on the baked one).
+// hub-rocks, collision test A: the copies show but have no collision (dev.94, dev.95), and hitCreateType 2 (dev.95) did
+// not change that (reverted). The MSB part has no collision registration of its own (copies and originals differ only
+// in name, number, position, rotation, scale). AssetEnvironmentGeometryParam +0xd behaviorType: paramdef "dynamic (every
+// asset function), static (treated like the old map, limited functions), partially static"; 574734 is 1, static: we
+// take it that a static asset's hit is the map's (baked into the collision part's hkx, which the copies are not in).
+// AEG574_734 has its own collision files (data1: aeg574_734_h.geomhkxbnd 650 KB, _l 84 KB). So: 574734 -> 0 (dynamic),
+// to see whether it then builds its hit from those files. Not established from code; the originals change too.
 static void hub_rock_hits(buf bundle) {
     int k = bnd4_find(bundle, "\\AssetEnvironmentGeometryParam.param");
     buf p = k >= 0 ? bnd4_file(bundle, k) : (buf){0};
     int done = 0;
     for (u32 i = 0; p.p && param_row_size(p) > 0xe && i < rd16(p.p + 0x0A); i++) {
         u32 id = rd32(p.p + 0x40 + i * 24);
-        if (id != 574206 && id != 574734) continue;
+        if (id != 574734) continue;
         u8 *row = p.p + rd64(p.p + 0x40 + i * 24 + 8);
-        if (row[0xc] == 1 && row[0xd] == 1) row[0xc] = 2, done++;
-        else logf_("hub-rocks: AssetEnvironmentGeometryParam %u: hitCreateType %d behaviorType %d, not the expected 1 / 1: left as it is", id,
-                   (signed char)row[0xc], row[0xd]);
+        if (row[0xd] == 1) row[0xd] = 0, done++;
+        else logf_("hub-rocks: AssetEnvironmentGeometryParam %u: behaviorType %d, not the expected 1: left as it is", id, row[0xd]);
+        logf_("hub-rocks: AssetEnvironmentGeometryParam %u: hitCreateType %d (the game's), behaviorType now %d", id, (signed char)row[0xc], row[0xd]);
     }
-    logf_("hub-rocks: AssetEnvironmentGeometryParam: hitCreateType 1 -> 2 (the asset's own hit) for %d of AEG574_206 / AEG574_734", done);
+    logf_("hub-rocks: AEG574_734 made dynamic (behaviorType 1 -> 0): %s (collision test A)", done ? "done" : "NOT done");
 }
 static int build_regulation(const char *game_dir) {
     char path[1300];
@@ -3996,26 +3996,26 @@ static const u32 FOG_807070[][3] = {
     {0x45cc, 0x3f40c0c1, 0x3f4ccccd}, {0x45d4, 0x3f40c0c1, 0x3f051eb8}, {0x45d8, 0x3f40c0c1, 0x3f276c8b}, {0x45dc, 0x3f40c0c1, 0x3f4ccccd},
 };
 // --- Spectator rocks around the hub arena (test setting hub-rocks) --------------------------------------------------
-// The hub's map m10_00_00_00 gets ROCK_N more asset parts: copies of the two beach rocks the owner climbed and liked
-// (dev.93 rock probe: rock 2 = AEG574_734_3005, rock 3 = AEG574_206_3003), alternating, every 36 degrees on a ROCK_R m
-// circle around the arena centre (the DLL ring's centre: the Shore point 24.0 -8.4 -35.1 + dx 50, dy -8.5, dz -35, in the
-// map's own frame, which is the MSB's). dev.94: the 734 copies, turned as AEG574_734_3005 lies (x -74.75, z -160.03),
-// looked like beams; the rock the owner wanted (dev.94 probe, 02:05:36, hub-frame -99.3 14.5 88.2) is AEG574_734_3002,
-// 4.8 m away, the same model standing up: x / z / scale are taken from that part (read from the map file), its y turned
-// with the position (y of 3002 for the copy at 90 degrees); its origin (9.8) sits at the ground there (9.0..10.2) and
-// the owner stood 4.7 m above it. The entry stays 3005's (a beach part, so the copies keep the beach's groups).
-// Each copy is its template's entry with: a new name of the same length
-// (..._8000.., no such part in m10), instance number +0x8 from it, position +0x20, rotation +0x2c, scale +0x38; the model
-// stays (its use count +0x18 goes up), the per-type index +0x10 is set as msb_tile_with does. Entity id: 0 in both templates (msb_parts.tsv). Rotation: AEG574_206 stands nearly upright (x -5.6,
-// z 3.4) and reaches some 4-7 m towards its local +z (the probe), so its Y turns that outwards: yaw = 90 - angle (the
-// angle counter-clockwise from +x, as x = cx + r cos a, z = cz + r sin a); AEG574_734 as above. Scale: 206 1.0, 734 3002's. Start angle: the whole degree
-// that keeps the copies farthest (in angle) from the three assets already on that circle. Height: the sand sample of the
-// dev.93 probe nearest to each origin; the DLL measures the ground at the
-// origins in the game and logs it (hub-rocks.txt, next to the DLL), for the next correction.
+// The hub's map m10_00_00_00 gets more asset parts on a ROCK_R m circle around the arena centre (the DLL ring's centre:
+// the Shore point 24.0 -8.4 -35.1 + dx 50, dy -8.5, dz -35, in the map's own frame, which is the MSB's), every 36
+// degrees, the start angle the whole degree that keeps them farthest from the three assets already on that circle.
+// What the owner saw: AEG574_734 is a ruined brick wall; lying as 734_3005 lies (x -74.75, z -160.03) it looks like the
+// rock he liked (dev.94), standing (734_3002's rotation, dev.95) it is a wall; AEG574_206 is planks and beams. So: the
+// odd slots get 734 lying (y turned with the position, 54.13 - (angle - ROCK_734_ANGLE), scale 1.5, 0.3 m below the
+// sand as 3005 sits), the even slots stay empty, and slot ROCK_775_SLOT gets one AEG574_775 (the large rock whose
+// outline holds the spot the owner stood on in the north-west, 775_7001: its rotation and scale) for him to confirm.
+// Each copy is a template entry (a beach part, so the copies keep the beach's groups: 734_3005, 775_7007) with a new
+// name of the same length (..._8000.., no such part in m10), instance number +0x8 from it, position +0x20, rotation
+// +0x2c, scale +0x38; the model stays (its use count +0x18 goes up), the per-type index +0x10 is set as msb_tile_with
+// does. Entity id 0 in the templates. Height: the sand sample of the dev.93 probe nearest to each origin; the DLL
+// measures the ground at the origins in the game (hub-rocks.txt next to the DLL, centimetres) for the next correction.
 #define ROCK_N 10
 #define ROCK_R 21.0
 #define ROCK_CX 74.0
 #define ROCK_CZ (-70.1)
+#define ROCK_734_ANGLE (-151.92)  // AEG574_734_3005 (48.08, -83.93) around the centre: atan2(-13.83, -25.92)
+#define ROCK_775_SLOT 6           // angle 232 (south-west, the sea side): 12.3 m to the nearest asset at 30 m out (slot 2: 13.1 m, but between the arena and the hub)
+#define ROCK_775_R 30.0
 static const double ROCK_AVOID[3] = {67.2, 108.9, 250.9};  // AEG574_192_1005, AEG099_065_9008, AEG574_232_3001 around the centre
 static const float ROCK_SAND[][3] = {  // dev.93 rock probe, sand (hits 0100000e / 0100001b) within 45 m of the centre
     {31.9f, -16.4f, -61.9f},
@@ -4089,17 +4089,18 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
     msb_file H, M;
     if (!d.p || !msb_parse(d, &H)) return free(d.p), logf_("hub-rocks: the hub's map file m10_00_00_00 not found or not readable"), 0;
     enum { MODEL = 0, PARTS = 5 };
-    static const char *const TEMPLATE[2] = {"AEG574_206_3003", "AEG574_734_3005"};
-    int tpl[2] = {-1, -1}, stand = -1, np = H.l[PARTS].n, nm = H.l[MODEL].n;
+    // the templates: 734_3005 (its entry, rotation x / z), 775_7007 (the 775 on the beach west of the Shore: its entry),
+    // 775_7001 (the rock the owner stood on: rotation and scale)
+    static const char *const TPL_NAME[3] = {"AEG574_734_3005", "AEG574_775_7007", "AEG574_775_7001"};
+    int tpl[3] = {-1, -1, -1}, np = H.l[PARTS].n, nm = H.l[MODEL].n, added = 0;
     char nm_[64];
     for (int i = 0; i < np; i++) {
         msb_name(H.l[PARTS].e[i], nm_, sizeof nm_);
-        for (int t = 0; t < 2; t++) if (!strcmp(nm_, TEMPLATE[t])) tpl[t] = i;
-        if (!strcmp(nm_, "AEG574_734_3002")) stand = i;
+        for (int t = 0; t < 3; t++) if (!strcmp(nm_, TPL_NAME[t])) tpl[t] = i;
     }
-    if (tpl[0] < 0 || tpl[1] < 0 || stand < 0) return free(d.p), logf_("hub-rocks: template rocks not in the hub's map file"), 0;
-    const u8 *st = H.l[PARTS].e[stand].p;  // AEG574_734_3002: rotation x / y / z, scale
-    float st_rx = rd_f32(st + 0x2c), st_ry = rd_f32(st + 0x30), st_rz = rd_f32(st + 0x34), st_sc = rd_f32(st + 0x38);
+    if (tpl[0] < 0 || tpl[1] < 0 || tpl[2] < 0) return free(d.p), logf_("hub-rocks: template parts not in the hub's map file"), 0;
+    const u8 *own = H.l[PARTS].e[tpl[2]].p;
+    float r775[3] = {rd_f32(own + 0x2c), rd_f32(own + 0x30), rd_f32(own + 0x34)}, sc775 = rd_f32(own + 0x38);
     int best_s = 0;
     double best = -1;
     for (int s = 0; s < 36; s++) {
@@ -4117,37 +4118,43 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
     char text[2048];
     int at = 0;
     for (int k = 0; k < ROCK_N; k++) {
-        int t = k & 1;  // even: AEG574_206, odd: AEG574_734
+        // odd slots: AEG574_734 lying as 734_3005 (the "rocks" the owner liked in dev.94); even slots empty (the 206
+        // copies were planks), except ROCK_775_SLOT: one AEG574_775 to look at, ROCK_775_R m out (it is some 18 m wide)
+        int t = k & 1 ? 0 : k == ROCK_775_SLOT ? 1 : -1;
+        if (t < 0) continue;
         buf e = dup_buf(H.l[PARTS].e[tpl[t]]);
         u64 no = rd64(e.p);
         char name[16];
-        snprintf(name, sizeof name, "%.11s%04d", TEMPLATE[t], 8000 + k / 2);
+        snprintf(name, sizeof name, "%.11s%04d", TPL_NAME[t], 8000 + k / 2);
         for (int c = 0; c < 15; c++) wr16(e.p + no + 2 * c, (u32)(unsigned char)name[c]);
         wr32(e.p + 8, (u32)(8000 + k / 2));
-        double a = best_s + 36.0 * k, sn, cs;
+        double a = best_s + 36.0 * k, sn, cs, r = t ? ROCK_775_R : ROCK_R;
         rock_sincos(a, &sn, &cs);
-        float x = (float)(ROCK_CX + ROCK_R * cs), zz = (float)(ROCK_CZ + ROCK_R * sn), y = 0, bd = 1e30f;
+        float x = (float)(ROCK_CX + r * cs), zz = (float)(ROCK_CZ + r * sn), y = 0, bd = 1e30f;
         for (size_t q = 0; q < sizeof ROCK_SAND / sizeof *ROCK_SAND; q++) {
             float dx = ROCK_SAND[q][0] - x, dz = ROCK_SAND[q][2] - zz, dd = dx * dx + dz * dz;
             if (dd < bd) bd = dd, y = ROCK_SAND[q][1];
         }
-        float yaw = t ? (float)(st_ry - (a - 90)) : (float)(90 - a), sc = t ? st_sc : 1.0f;
+        float rx = t ? r775[0] : rd_f32(e.p + 0x2c), rz = t ? r775[2] : rd_f32(e.p + 0x34);
+        float yaw = t ? r775[1] : (float)(54.13 - (a - ROCK_734_ANGLE)), sc = t ? sc775 : 1.5f;
+        if (!t) y -= 0.3f;  // as 734_3005 sits
         yaw -= 360.0f * (float)(long)(yaw / 360.0f);
         if (yaw > 180) yaw -= 360;
         if (yaw < -180) yaw += 360;
         wr_f32(e.p + 0x20, x), wr_f32(e.p + 0x24, y), wr_f32(e.p + 0x28, zz);
-        wr_f32(e.p + 0x30, yaw);  // 206: rotation x / z stay the template's; 734: 3002's
-        if (t) wr_f32(e.p + 0x2c, st_rx), wr_f32(e.p + 0x34, st_rz);
+        wr_f32(e.p + 0x2c, rx), wr_f32(e.p + 0x30, yaw), wr_f32(e.p + 0x34, rz);
         wr_f32(e.p + 0x38, sc), wr_f32(e.p + 0x3c, sc), wr_f32(e.p + 0x40, sc);
         int mi = (int)rd32(e.p + 0x14);
         if (mi < 0 || mi >= nm) return free(d.p), logf_("hub-rocks: template model index out of range"), 0;
         wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
-        parts[np + k] = e;
-        logf_("hub-rocks: %s at %.1f %.1f %.1f (angle %.0f, sand sample %.1f m away), rotation %.1f %.1f %.1f, scale %.1f", name, x, y, zz, a,
-              (double)__builtin_sqrtf(bd), rd_f32(e.p + 0x2c), yaw, rd_f32(e.p + 0x34), sc);
-        at += snprintf(text + at, sizeof text - at, "%s %.2f %.2f %.2f\n", name, x, y, zz);
+        parts[np + added++] = e;
+        logf_("hub-rocks: %s at %.1f %.1f %.1f (angle %.0f, %.0f m from the centre, sand sample %.1f m away), rotation %.1f %.1f %.1f, scale %.2f", name,
+              x, y, zz, a, r, (double)__builtin_sqrtf(bd), rx, yaw, rz, sc);
+        // centimetres as whole numbers: the launcher's locale may write "94,19" for a float (dev.95), the DLL reads "%d"
+        at += snprintf(text + at, sizeof text - at, "%s %d %d %d\n", name, (int)(x * 100 + (x < 0 ? -0.5f : 0.5f)), (int)(y * 100 + (y < 0 ? -0.5f : 0.5f)),
+                       (int)(zz * 100 + (zz < 0 ? -0.5f : 0.5f)));
     }
-    np += ROCK_N;
+    np += added;
     type_counter tc;
     memset(&tc, 0, sizeof tc);
     // assets are the last type: the copies go at the end; per-type index. The asset block's +0x48 stays the template's:
@@ -4161,7 +4168,7 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
         make_parents(list_path);
         ok = write_file(list_path, (const u8 *)text, (size_t)at);
     }
-    logf_("hub-rocks: m10_00_00_00 %s (%d parts, %d of them ours)", ok ? "written" : "NOT written", np, ROCK_N);
+    logf_("hub-rocks: m10_00_00_00 %s (%d parts, %d of them ours)", ok ? "written" : "NOT written", np, added);
     for (int k = 0; k < nm; k++) free(mod[k].p);
     for (int i = 0; i < np; i++) free(parts[i].p);
     free(mod), free(parts), free(out.p), free(d.p);
