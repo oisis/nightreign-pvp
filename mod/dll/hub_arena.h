@@ -467,11 +467,12 @@ static void hub_rocks_check(int here) {
 //  - SpEffect ARENA_NODEAD (90071614, launcher: noDead, +0x162 bit 0) so HP stops at 1: that is a round lost; HP is
 //    refilled (ChrIns +0x1b8 module +0x140 = player data +0x18, the max level_apply computes) and both go back to
 //    their spots. Whether noDead holds in the game is what the test shows (a death instead ends the duel);
-//  - the hub's 9621 / 103400 (stateInfo 457 / 143, the only fields set in those rows) taken off every 0.5 s, put back
-//    at the end; whether they are what blocks attacks in the hub is not established (the test shows);
+//  - the game's own hub-fight state, as its Shore duel sets it (see ARENA_FLAG_FIGHT): flag 10003209 on, 103420 on,
+//    9621 / 103400 and the sparring refills off, kept so every 0.5 s; at the end the flag and 103420 off, 9621 /
+//    103400 back as they were; the level is held at 15 (logged if anything changes it);
 //  - the joiner keeps our team effect 90071610 (team 16), as an invader; every hit is logged (can-hit / hit received);
-//  - the flames: outside ARENA_RING m from the centre the game's rain damage SpEffect 99811 (2 % HP + 30 every 1 s)
-//    is put on, inside it is taken off (0x3cdd40, the remove-by-id the ally look uses);
+//  - the flames: past ARENA_FIRE m from the centre (hub frame) ARENA_BURN_PCT % of max HP every 0.5 s, past ARENA_OUT
+//    m HP 1, a lost round (the DLL writes HP, as the refill does);
 //  - spots: host (and solo) ARENA_SPOT m north (+z) of the centre, joiner as far south, 3 m up (no fall damage
 //    90071613), set with the game's setter 0x1403daa70 (as the day flow's landing); the rotation is the character's
 //    own (0x1403ceb20, as 0x14060b540 reads it) with y set to face the other spot, in radians (not established);
@@ -481,15 +482,31 @@ static void hub_rocks_check(int here) {
 #define ARENA_CY -16.9f
 #define ARENA_CZ -70.1f
 #define ARENA_SPOT 10.0f
-#define ARENA_RING 16.5f  // the outer flames
+#define ARENA_FIRE 16.0f  // the inner flames (RING_RADIUS): from here on the flames burn
+#define ARENA_OUT 17.0f   // past the outer flames (16.5) and half a metre: out of the ring, the round is lost
+#define ARENA_BURN_PCT 10 // HP lost per half second in the flames, percent of max HP (SpEffect 99811 never stayed on in the hub, dev.98)
 #define ARENA_NODEAD 90071614
-#define ARENA_FLAME 99811
+// How the game itself runs a fight in the hub: its Shore duel (m10 event 100009303, scenario 4) sets event flag
+// 10003209 and SpEffect 103420, clears 9621 and 103400 and the sparring HP / FP / stamina refills 103530 / 103540 /
+// 103550, and at its end clears 10003209 and 103420. Why each, from the data and code:
+// - 9621 (stateInfo 457) is "outside the Sparring Grounds": m10 event 1000002220 sets it whenever the player is in the
+//   region 10002220 (the area around the Sparring Grounds, beach included) without it and flags 10003209 / 10003113 are
+//   off; 1000002221 clears it in 10002221 (the Sparring Grounds) and shows tutorial 1905. State 457 refuses attacks and
+//   items (0x140509520 / 0x140509630).
+// - without 457 the game is in sparring mode (0x1408262b0: no 457 and no 103420; it gates the sparring menu calls
+//   0x140ac0550..0x140ac0790 and the sparring hero apply 0x1407fb130). dev.98 took 9621 off without 103420: the sparring
+//   menu came up and the sparring level (8) replaced ours a second later.
+#define ARENA_FLAG_FIGHT 10003209  // on: event 1000002220 does not put 9621 back
+#define ARENA_FLAG_SCENARIO_DUEL 10003204  // the game's own Shore duel running
+#define ARENA_NO_SPARRING 103420
+static const int ARENA_CLEARED[] = {9621, 103400, 103530, 103540, 103550};
 #define ARENA_WINS 2
 #define ARENA_KEY "nrpvp_arena"
 static unsigned g_arena_from;  // the lobby list request count when the search began
 static DWORD g_arena_tick, g_arena_round_at, g_arena_end_at;
-static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx;
+static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx, g_arena_flag_was;
 static u64 g_arena_switch_to;
+static DWORD g_arena_begun;
 static void arena_rem(char *me, int id) { ((unsigned char (*)(void *, int))(g_base + 0x3cdd40))(me, id); }
 static void arena_add(char *me, int id) { ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, id, 0); }
 static char *arena_other(void) {  // the other player's character in our world, if any
@@ -558,20 +575,34 @@ static int arena_their_losses(void) {
     }
     return g_arena_theirs;
 }
+static void arena_weapons(const char *why) {  // the 6 weapon handles (ChrAsm pd+0x270, 0x140381890 as death_drop): sparring gear kept?
+    char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
+    if (!pd || IsBadReadPtr(pd, 0x400)) return;
+    unsigned h[6] = {0};
+    for (int i = 0; i < 6; i++) ((void *(*)(char *, unsigned *, int))(g_base + 0x381890))(pd + 0x270, &h[i], i);
+    logf("arena: %s: weapon handles %08x %08x %08x %08x %08x %08x, level %d", why, h[0], h[1], h[2], h[3], h[4], h[5], *(int *)(pd + 0x68));
+}
 static void arena_duel_begin(const char *why) {
     char *me = local_player();
     g_arena = ARENA_DUEL, g_arena_lost = g_arena_theirs = 0, g_arena_seen = 0, g_arena_end_at = 0;
     g_arena_hub_fx = (me && speffect_on(me, 9621) ? 1 : 0) | (me && speffect_on(me, 103400) ? 2 : 0);
     clear_notices();
+    g_arena_flag_was = two_flag(ARENA_FLAG_FIGHT, 0, 0);
+    two_flag(ARENA_FLAG_FIGHT, 1, 1);
+    if (me) {
+        arena_add(me, ARENA_NO_SPARRING);
+        for (size_t k = 0; k < sizeof ARENA_CLEARED / sizeof *ARENA_CLEARED; k++) arena_rem(me, ARENA_CLEARED[k]);
+    }
     arena_level_up();
     if (me) arena_add(me, ARENA_NODEAD);
+    arena_weapons("duel begins");
     arena_publish();
     arena_warp(me);
-    g_arena_round_at = GetTickCount();
+    g_arena_round_at = g_arena_begun = GetTickCount() | 1;
     notice_with(131203, NULL);
-    logf("arena: duel begins (%s; role %s): hub effects 9621 %d 103400 %d, noDead %d, team effect %d", why,
-         g_arena_role == 1 ? "host" : g_arena_role == 2 ? "joiner" : "solo", g_arena_hub_fx & 1, g_arena_hub_fx >> 1 & 1,
-         me ? speffect_on(me, ARENA_NODEAD) : -1, me ? speffect_on(me, TEAM_TEST_SPEFFECT) : -1);
+    logf("arena: duel begins (%s; role %s): hub effects before 9621 %d 103400 %d; flag %d %d -> %d (effects added now show from the next frame)",
+         why, g_arena_role == 1 ? "host" : g_arena_role == 2 ? "joiner" : "solo", g_arena_hub_fx & 1, g_arena_hub_fx >> 1 & 1, ARENA_FLAG_FIGHT,
+         g_arena_flag_was, two_flag(ARENA_FLAG_FIGHT, 0, 0));
 }
 static void arena_stop(const char *why, int cancelled) {
     char *me = local_player();
@@ -579,11 +610,13 @@ static void arena_stop(const char *why, int cancelled) {
     logf("arena: over (%s), state %d role %d, score lost %d / won %d", why, was, role, g_arena_lost, g_arena_theirs);
     g_arena = ARENA_OFF;
     if (me && was == ARENA_DUEL) {
-        arena_rem(me, ARENA_NODEAD), arena_rem(me, ARENA_FLAME);
+        arena_rem(me, ARENA_NODEAD), arena_rem(me, ARENA_NO_SPARRING);
+        arena_weapons("duel over");
         if (role == 2) arena_rem(me, TEAM_TEST_SPEFFECT);
         if (g_arena_hub_fx & 1) arena_add(me, 9621);
         if (g_arena_hub_fx & 2) arena_add(me, 103400);
     }
+    if (was == ARENA_DUEL && g_arena_flag_was == 0) two_flag(ARENA_FLAG_FIGHT, 1, 0);
     if (role == 2 && g_searching && (g_join == 1 || g_join == 2 || g_join == 4)) join_over(why);  // level back, session left
     else if (role == 2 && g_searching) toggle_search(why);
     level_restore();  // host / solo (a joiner's was put back in join_over)
@@ -725,23 +758,45 @@ static void arena_frame(int step, int here) {
     static DWORD next_fx, next_round;
     if ((int)(now - next_fx) >= 0) {
         next_fx = now + 500;
-        static int fx_told;
-        for (int k = 0; k < 2; k++) {
-            int id = k ? 103400 : 9621;
-            if (speffect_on(me, id)) {
-                arena_rem(me, id);
-                if (fx_told++ < 20) logf("arena: hub effect %d taken off (now %d)", id, speffect_on(me, id));
+        static int fx_told, level_told;
+        for (size_t k = 0; k < sizeof ARENA_CLEARED / sizeof *ARENA_CLEARED; k++)
+            if (speffect_on(me, ARENA_CLEARED[k])) {
+                arena_rem(me, ARENA_CLEARED[k]);
+                if (fx_told++ < 20) logf("arena: effect %d came back during the duel: taken off again", ARENA_CLEARED[k]);
             }
+        if (!speffect_on(me, ARENA_NO_SPARRING)) {
+            if (fx_told++ < 20) logf("arena: 103420 (no sparring mode) not on: added again");
+            arena_add(me, ARENA_NO_SPARRING);
         }
-        if (!speffect_on(me, ARENA_NODEAD)) arena_add(me, ARENA_NODEAD);
+        if (!speffect_on(me, ARENA_NODEAD)) {
+            if (fx_told++ < 20) logf("arena: noDead (%d) not on: added again", ARENA_NODEAD);
+            arena_add(me, ARENA_NODEAD);
+        }
+        char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
+        if (pd && !IsBadReadPtr(pd, 0x110) && *(int *)(pd + 0x68) != 15 && level_told < 10) {
+            level_told++;
+            logf("arena: the level changed to %d during the duel (not by us): set back to 15", *(int *)(pd + 0x68));
+            level_apply(15, "arena: level 15 again");
+        }
+        if (g_arena_begun && now - g_arena_begun > 1500) {  // once a duel, 1.5 s in: what stayed on
+            g_arena_begun = 0;
+            logf("arena: 1.5 s in: 9621 %d 103400 %d 103420 %d noDead %d, level %d, flag %d", speffect_on(me, 9621), speffect_on(me, 103400),
+                 speffect_on(me, ARENA_NO_SPARRING), speffect_on(me, ARENA_NODEAD), pd ? *(int *)(pd + 0x68) : -1, two_flag(ARENA_FLAG_FIGHT, 0, 0));
+        }
+        // The ring, in the hub frame for both (us through 0x631740, the centre a hub-frame constant): in the flames
+        // ARENA_BURN_PCT of max HP each half second, past them HP 1, which the round check below counts as a lost round.
         _Alignas(16) float w[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
         unsigned block = HUB_BLOCK;
-        if (df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
-            float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ;
-            int outside = dx * dx + dz * dz > ARENA_RING * ARENA_RING, on = speffect_on(me, ARENA_FLAME);
-            if (outside && !on) arena_add(me, ARENA_FLAME), logf("arena: outside the ring (%.1f m): flames (99811) on, now %d", __builtin_sqrtf(dx * dx + dz * dz),
-                                                              speffect_on(me, ARENA_FLAME));
-            if (!outside && on) arena_rem(me, ARENA_FLAME), logf("arena: back inside the ring: flames off");
+        char **m = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+        if (m && *m && pd && df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
+            float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ, d = __builtin_sqrtf(dx * dx + dz * dz);
+            int *hp = (int *)(*m + 0x140), was = *hp, burn = *(int *)(pd + 0x18) * ARENA_BURN_PCT / 100;
+            if (d > ARENA_OUT && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
+            else if (d > ARENA_FIRE && was > 1) {
+                *hp = was - burn > 1 ? was - burn : 1;
+                static DWORD burn_told;
+                if (now - burn_told > 3000) burn_told = now, logf("arena: in the flames (%.1f m): HP %d -> %d", d, was, *hp);
+            }
         }
     }
     if ((int)(now - next_round) < 0 || now - g_arena_round_at < 3000) return;
@@ -768,7 +823,19 @@ static void arena_frame(int step, int here) {
     g_arena_round_at = now;
 }
 
+// A duel cut short (the game closed mid-duel) would leave ARENA_FLAG_FIGHT on, and 9621 would no longer come back around
+// the Sparring Grounds: once per hub visit with no duel and the game's own Shore duel not running, it is put off.
+static void arena_flag_check(void) {
+    static int visit_done;
+    int here = hub_here();
+    if (here != 1) { visit_done = here == 0 ? 0 : visit_done; return; }
+    if (visit_done || g_arena == ARENA_DUEL) return;
+    visit_done = 1;
+    if (two_flag(ARENA_FLAG_FIGHT, 0, 0) == 1 && two_flag(ARENA_FLAG_SCENARIO_DUEL, 0, 0) == 0)
+        two_flag(ARENA_FLAG_FIGHT, 1, 0), logf("arena: flag %d was left on (no duel running): put off", ARENA_FLAG_FIGHT);
+}
 static void hub_frame(int step) {
+    arena_flag_check();
     if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE) && !setting(S_HUB_ROCKS) && !g_arena &&
         !g_arena_role)
         return;
