@@ -305,11 +305,99 @@ static void hub_fire_frame(int here) {
     }
 }
 
+// Rock probe (hub-rock-probe, measurement): which beach assets are rocks one can stand on. Every 0.5 s in the hub the
+// game's ground ray (0x140dac580, as the ring) from 2 m above our feet, 10 m down; logged when the nearest asset changes or
+// the ground moves by more than 0.3 m: our position and the hit in the hub's own frame (0x140631740), the ray's two id
+// outputs (u32 *hit, u32 *other: what they name is not read, raw values), the normal, and the nearest assets of the hub
+// MSB (m10_00_00_00, asset parts below y 0 within 40 m of the ring centre or 30 m of the Shore point: built-in table from
+// analysis/gamefiles/map-nr/m10_00_00_00.msb, part positions +0x20).
+typedef struct { const char *name; float x, y, z; } hub_asset;
+static const hub_asset HUB_BEACH_ASSETS[] = {
+    {"AEG574_205_3005", 71.86f, -17.80f, -77.00f},
+    {"AEG574_782_7000", 31.42f, -10.17f, -25.05f},
+    {"AEG574_050_1018", 19.33f, -14.01f, -47.35f},
+    {"AEG574_206_3002", 83.20f, -17.23f, -59.33f},
+    {"AEG574_050_1029", 29.63f, -16.67f, -48.15f},
+    {"AEG574_050_1045", 57.62f, -26.20f, -78.88f},
+    {"AEG574_232_3001", 67.88f, -18.47f, -87.82f},
+    {"AEG574_192_1005", 81.82f, -19.56f, -51.49f},
+    {"AEG099_065_9008", 67.38f, -15.10f, -50.74f},
+    {"AEG574_051_1020", 13.99f, -19.38f, -53.45f},
+    {"AEG574_192_1004", 55.32f, -18.38f, -60.71f},
+    {"AEG574_056_1008", 96.04f, -21.63f, -69.14f},
+    {"AEG574_051_1021", 28.97f, -21.96f, -56.73f},
+    {"AEG574_736_3005", 86.76f, -20.20f, -50.54f},
+    {"AEG574_192_1000", 10.02f, -18.41f, -54.21f},
+    {"AEG574_186_1003", 29.82f, -15.98f, -58.33f},
+    {"AEG574_192_1003", 98.87f, -21.62f, -64.25f},
+    {"AEG574_056_1007", 91.46f, -21.82f, -89.53f},
+    {"AEG574_056_1009", 92.94f, -21.62f, -52.07f},
+    {"AEG574_233_3003", 33.24f, -15.13f, -59.62f},
+    {"AEG574_234_3001", 32.33f, -16.79f, -60.04f},
+    {"AEG574_050_1015", -0.79f, -10.04f, -44.04f},
+    {"AEG574_770_7001", 19.10f, -2.13f, -8.91f},
+    {"AEG574_205_3003", 46.73f, -15.87f, -65.28f},
+    {"AEG574_779_7006", 43.88f, -11.69f, -15.64f},
+    {"AEG574_051_1019", -0.50f, -16.93f, -48.33f},
+    {"AEG574_734_3005", 48.08f, -17.29f, -83.93f},
+    {"AEG574_206_3003", 38.92f, -15.68f, -60.50f},
+    {"AEG574_056_1005", 77.74f, -21.57f, -99.88f},
+    {"AEG574_777_7013", 91.72f, -19.36f, -37.98f},
+    {"AEG574_205_3004", 40.81f, -18.20f, -86.55f},
+    {"AEG574_232_3000", 91.31f, -19.04f, -35.44f},
+};
+static void hub_rock_probe(int here) {
+    static DWORD next;
+    static int last_near = -1;
+    static float last_gy = 1e30f;
+    if (!setting(S_HUB_ROCK_PROBE) || here != 1 || (int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 500;
+    char *me = local_player(), *pa = *(char **)(g_base + 0x3c13158), *pw = *(char **)(g_base + 0x3c1e028);
+    pw = pw && !IsBadReadPtr(pw + 0x98, 8) ? *(char **)(pw + 0x98) : NULL;
+    float p[3];
+    if (!me || !df_chr_pos(me, p) || !pw) return;
+    unsigned block = HUB_BLOCK;
+    _Alignas(16) float w[4] = {p[0], p[1], p[2], 0}, h[4] = {0, 0, 0, 0}, from[4] = {p[0], p[1] + 2, p[2], 0}, by[4] = {0, -10, 0, 0}, at[4], nrm[4] = {0, 0, 0, 0},
+                      hw[4], hh[4] = {0, 0, 0, 0};
+    if (!((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) return;
+    unsigned hit = 0xffffff, other = 0;
+    at[1] = 1e30f;
+    ((void *(*)(char *, unsigned *, unsigned, float *, float *, float *, float *, unsigned *))(g_base + 0xdac580))(
+        pw, &hit, pa ? *(unsigned *)(pa + 0x328) : 0, from, by, at, nrm, &other);
+    int got = at[1] < 1e29f;
+    if (got) hw[0] = at[0], hw[1] = at[1], hw[2] = at[2], hw[3] = 0, ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(hh, hw, &block);
+    int n = sizeof HUB_BEACH_ASSETS / sizeof *HUB_BEACH_ASSETS, best[3] = {-1, -1, -1};
+    float bd[3] = {1e30f, 1e30f, 1e30f};
+    for (int i = 0; i < n; i++) {
+        float dx = HUB_BEACH_ASSETS[i].x - h[0], dy = HUB_BEACH_ASSETS[i].y - h[1], dz = HUB_BEACH_ASSETS[i].z - h[2], d = dx * dx + dy * dy + dz * dz;
+        for (int k = 0; k < 3; k++)
+            if (d < bd[k]) {
+                for (int j = 2; j > k; j--) bd[j] = bd[j - 1], best[j] = best[j - 1];
+                bd[k] = d, best[k] = i;
+                break;
+            }
+    }
+    float gy = got ? hh[1] : -1e30f;
+    if (best[0] == last_near && (gy - last_gy) * (gy - last_gy) <= 0.09f) return;
+    last_near = best[0], last_gy = gy;
+    char closest[300];
+    int at_ = 0;
+    for (int k = 0; k < 3 && best[k] >= 0; k++)
+        at_ += snprintf(closest + at_, sizeof closest - at_, "%s%s %.1f m (its y %.1f)", k ? ", " : "", HUB_BEACH_ASSETS[best[k]].name, __builtin_sqrtf(bd[k]),
+                        HUB_BEACH_ASSETS[best[k]].y);
+    if (got)
+        logf("hub rock probe: us hub-frame %.1f %.1f %.1f | ground hub-frame %.1f %.1f %.1f (%.1f m below us), ray hit %08x other %08x normal %.2f %.2f %.2f | "
+             "nearest: %s", h[0], h[1], h[2], hh[0], hh[1], hh[2], h[1] - hh[1], hit, other, nrm[0], nrm[1], nrm[2], closest);
+    else
+        logf("hub rock probe: us hub-frame %.1f %.1f %.1f | no ground within 8 m below (ray hit %08x) | nearest: %s", h[0], h[1], h[2], hit, closest);
+}
+
 static void hub_frame(int step) {
-    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST)) return;
+    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE)) return;
     int here = hub_here();
     hub_host_frame(step, here);
     if (here == 1 || g_hub_hosting || (setting(S_HUB_JOIN) && g_join == 4)) hub_watch(step);
     hub_join_frame(here);
     hub_fire_frame(here);
+    hub_rock_probe(here);
 }
