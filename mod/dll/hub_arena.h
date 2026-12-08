@@ -157,14 +157,17 @@ static const float RING_OFFSET[3] = {50.0f, -8.5f, -35.0f};  // the owner's afte
 // the hit plus hub-fire-lift (m, default 0). No hit: the planned height (Shore + dy) as before.
 #define RING_RAY_UP   10.0f
 #define RING_RAY_DOWN 30.0f
-// Height (owner, dev.90: "taller"). Two ways, both read live, so the owner can pick in one run:
-//  - scale: 0x140ed60c0 copies the whole 4x4 matrix as it is into a CS::CSFD4LocationMtx44Entity (0x140c80f50) and hands
-//    that to the effect (vt +0x98, 0x140ed8180); whether the effect system keeps a scale in it is not readable here, so
-//    the basis vectors get hub-fire-scale-xz (x, z) and hub-fire-scale-y (y) and the owner looks;
-//  - layers: hub-fire-layers more flames per segment, each hub-fire-layer-step m above the last (surely visible).
+// Height (owner, dev.90: "taller"): a scale in the matrix showed nothing (dev.91; 0x140ed60c0 copies the matrix as it is
+// into a CS::CSFD4LocationMtx44Entity, the effect evidently drops the scale), so it is gone; hub-fire-layers stacks more
+// flames per segment, hub-fire-layer-step m apart (built in 0 now). Density (owner, dev.91): hub-fire-rings concentric
+// rings (built in 2), each hub-fire-ring-gap m further out (0.5; the inner one keeps RING_RADIUS, the arena does not
+// shrink), every other ring turned by half a segment so the flames interleave; hub-fire-segments flames per ring
+// (built in 24, 8..96). Each flame has its own timer and ground ray, as before.
+#define RING_MAX_RINGS 4
+#define RING_MAX_SEGS  96
 typedef struct {
-    float off[3], lift, renew_ms, scale_y, scale_xz, step;
-    int layers;
+    float off[3], lift, renew_ms, step, gap;
+    int layers, rings, segs;
 } ring_cfg;
 static float cfg_num(const char *t, size_t n, const char *key, float def, float lo, float hi) {
     char v[64];
@@ -182,14 +185,23 @@ static void hub_fire_read(ring_cfg *r) {
     for (int i = 0; i < 3; i++) r->off[i] = cfg_num(text, n, key[i], RING_OFFSET[i], -200, 200);
     r->lift = cfg_num(text, n, "hub-fire-lift", 0, -20, 20);
     r->renew_ms = cfg_num(text, n, "hub-fire-renew-ms", 0, 50, 30000);  // 0: not set
-    r->scale_y = cfg_num(text, n, "hub-fire-scale-y", 2.0f, 0.1f, 10);
-    r->scale_xz = cfg_num(text, n, "hub-fire-scale-xz", 1.0f, 0.1f, 10);
-    r->layers = (int)cfg_num(text, n, "hub-fire-layers", 1, 0, 5);
+    r->layers = (int)cfg_num(text, n, "hub-fire-layers", 0, 0, 5);
     r->step = cfg_num(text, n, "hub-fire-layer-step", 1.5f, 0, 10);
+    r->rings = (int)cfg_num(text, n, "hub-fire-rings", 2, 1, RING_MAX_RINGS);
+    r->gap = cfg_num(text, n, "hub-fire-ring-gap", 0.5f, 0, 10);
+    r->segs = (int)cfg_num(text, n, "hub-fire-segments", RING_POINTS, 8, RING_MAX_SEGS);
+}
+static void sincos_(double a, double *s, double *c) {  // |a| <= pi: Taylor series, no libm
+    double x2 = a * a, ts = a, tc = 1;
+    *s = 0, *c = 0;
+    for (int k = 1; k < 30; k += 2) *s += ts, ts *= -x2 / ((k + 1) * (k + 2));
+    for (int k = 0; k < 30; k += 2) *c += tc, tc *= -x2 / ((k + 1) * (k + 2));
 }
 static void hub_fire_frame(int here) {
     static ring_cfg cfg;
-    static float timer[RING_POINTS], hit_lo, hit_hi;
+    static float timer[RING_MAX_RINGS * RING_MAX_SEGS], hit_lo, hit_hi;
+    static int rate_spawns;
+    static DWORD rate_since;
     static int hits, misses;
     static DWORD next_read, last_tick, kept_at, next_sum;
     static void *kept;
@@ -212,13 +224,15 @@ static void hub_fire_frame(int here) {
         hub_fire_read(&r);
         next_read = now + 2000;
         if (!on || memcmp(&r, &cfg, sizeof r)) {
+            if (on && (r.rings != cfg.rings || r.segs != cfg.segs)) memset(timer, 0, sizeof timer);  // a new layout: all at once
             cfg = r;
-            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point, lift %.1f over the ground; scale y %.2f xz %.2f; %d extra layer(s) %.1f m "
-                 "apart; renewal %s (play area +0x338 %.3f +0x33c %.3f, ray filter +0x328 %u)", on ? "settings changed" : "ring on", cfg.off[0], cfg.off[1],
-                 cfg.off[2], cfg.lift, cfg.scale_y, cfg.scale_xz, cfg.layers, cfg.step,
+            logf("hub fire test: %s: offset %.1f %.1f %.1f from the Shore point, lift %.1f over the ground; %d ring(s) %.1f m apart from %.0f m, %d flames "
+                 "each, %d extra layer(s) %.1f m apart (%d flames in all); renewal %s (play area +0x338 %.3f +0x33c %.3f, ray filter +0x328 %u)",
+                 on ? "settings changed" : "ring on", cfg.off[0], cfg.off[1], cfg.off[2], cfg.lift, cfg.rings, cfg.gap, RING_RADIUS, cfg.segs, cfg.layers,
+                 cfg.step, cfg.rings * cfg.segs * (cfg.layers + 1),
                  cfg.renew_ms ? "hub-fire-renew-ms" : game_ok ? "the play area's own range" : "2000 ms (built in)", gmin, gmax, pa ? *(unsigned *)(pa + 0x328) : 0);
         }
-        if (!on) on = 1, spawns = 0, memset(timer, 0, sizeof timer);
+        if (!on) on = 1, spawns = 0, rate_spawns = 0, rate_since = now, memset(timer, 0, sizeof timer);
     }
     if (kept) {  // the measurement effect
         int r = *(int *)((char *)kept + 8), t = (int)(((unsigned long long (*)(char *))(g_base + 0x2330da0))((char *)kept + 0x90) & 0xff);
@@ -230,14 +244,20 @@ static void hub_fire_frame(int here) {
     _Alignas(16) float c[4];
     char *mgr = *(char **)(g_base + 0x3c2a098), *extra = *(char **)(g_base + 0x39b5e90);
     if (!mgr || !extra || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(c, local, &block)) return;
-    double cs = 1, sn = 0, step_c = 0.96592582628906829, step_s = 0.25881904510252076;  // 15 degrees (24 points)
-    for (int i = 0; i < RING_POINTS; i++) {
+    double step_s, step_c, half_s, half_c;
+    sincos_(6.283185307179586 / cfg.segs, &step_s, &step_c);
+    sincos_(3.141592653589793 / cfg.segs, &half_s, &half_c);
+    for (int ring = 0; ring < cfg.rings; ring++) {
+    float radius = RING_RADIUS + ring * cfg.gap;
+    double cs = ring & 1 ? half_c : 1, sn = ring & 1 ? half_s : 0;  // every other ring half a segment on
+    for (int j = 0; j < cfg.segs; j++) {
+        int i = ring * RING_MAX_SEGS + j;
         if ((timer[i] -= dt) < 0) {
             rnd = rnd * 1103515245u + 12345u;
             float u = (rnd >> 8 & 0xffff) / 65535.0f;
             timer[i] = cfg.renew_ms ? cfg.renew_ms / 1000 : game_ok ? gmin + (gmax - gmin) * u : 2.0f;
-            _Alignas(16) float m[16] = {cfg.scale_xz, 0, 0, 0, 0, cfg.scale_y, 0, 0, 0, 0, cfg.scale_xz, 0, 0, 0, 0, 1};
-            m[12] = c[0] + RING_RADIUS * (float)cs, m[13] = c[1], m[14] = c[2] + RING_RADIUS * (float)sn;
+            _Alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            m[12] = c[0] + radius * (float)cs, m[13] = c[1], m[14] = c[2] + radius * (float)sn;
             char *pw = *(char **)(g_base + 0x3c1e028);
             pw = pw && !IsBadReadPtr(pw + 0x98, 8) ? *(char **)(pw + 0x98) : NULL;
             if (pw && pa) {  // the game's ground ray
@@ -259,7 +279,7 @@ static void hub_fire_frame(int here) {
                 void *ref = NULL;
                 unsigned id = 807011;
                 ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
-                if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++;
+                if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++, rate_spawns++;
                 if (i == 0 && k == 0 && ref) {  // segment 0: keep the newest for the measurement
                     if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
                     kept = ref, kept_at = now, kept_r = kept_t = -9;
@@ -269,11 +289,16 @@ static void hub_fire_frame(int here) {
         double t = cs * step_c - sn * step_s;
         sn = sn * step_c + cs * step_s, cs = t;
     }
+    }
     if ((int)(now - next_sum) >= 0) {
         next_sum = now + 30000;
         float p[3] = {0, 0, 0};
         char *me = local_player();
         int have = me && df_chr_pos(me, p);
+        float secs = (now - rate_since) / 1000.0f;
+        logf("hub fire test: cost: %.1f effects spawned per second over the last %.0f s (%d flames; how many are alive at once is not readable)",
+             secs > 0 ? rate_spawns / secs : 0, secs, cfg.rings * cfg.segs * (cfg.layers + 1));
+        rate_spawns = 0, rate_since = now;
         logf("hub fire test: %d effects spawned so far; centre hub-frame %.1f %.1f %.1f = now %.1f %.1f %.1f; us now %s%.1f %.1f %.1f; ground rays: %d hit "
              "(ground %.1f..%.1f m from the planned height), %d missed", spawns, local[0], local[1], local[2], c[0], c[1], c[2], have ? "" : "(none) ", p[0],
              p[1], p[2], hits, hit_lo, hit_hi, misses);
