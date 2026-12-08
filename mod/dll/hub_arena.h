@@ -473,6 +473,9 @@ static void hub_rocks_check(int here) {
 //  - the joiner keeps our team effect 90071610 (team 16), as an invader; every hit is logged (can-hit / hit received);
 //  - the flames: past ARENA_FIRE m from the centre (hub frame) ARENA_BURN_PCT % of max HP every 0.5 s, past ARENA_OUT
 //    m HP 1, a lost round (the DLL writes HP, as the refill does);
+//  - between rounds both machines (each on the score change it sees) fade to black, refill, go back to their spots and
+//    fade back, as the game's own Shore duel moves the player (100009303: Fade to Black 1.0 / 1 s, warp, 0.0 / 1 s);
+//    at the end the result notice alone (the queue emptied first), 6 s, black, the table (host / solo), fade back;
 //  - spots: host (and solo) ARENA_SPOT m north (+z) of the centre, joiner as far south, 3 m up (no fall damage
 //    90071613), set with the game's setter 0x1403daa70 (as the day flow's landing); the rotation is the character's
 //    own (0x1403ceb20, as 0x14060b540 reads it) with y set to face the other spot, in radians (not established);
@@ -506,7 +509,7 @@ static unsigned g_arena_from;  // the lobby list request count when the search b
 static DWORD g_arena_tick, g_arena_round_at, g_arena_end_at;
 static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx, g_arena_flag_was;
 static u64 g_arena_switch_to;
-static DWORD g_arena_begun;
+static DWORD g_arena_begun, g_arena_move_at, g_arena_fade_back_at;
 static void arena_rem(char *me, int id) { ((unsigned char (*)(void *, int))(g_base + 0x3cdd40))(me, id); }
 static void arena_add(char *me, int id) { ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, id, 0); }
 static char *arena_other(void) {  // the other player's character in our world, if any
@@ -535,22 +538,29 @@ static void arena_refill(char *me) {
     *(int *)(*m + 0x140) = *(int *)(pd + 0x18);
     logf("arena: HP refilled %d -> %d (downed %u)", was, *(int *)(*m + 0x140), (unsigned char)me[0x710]);
 }
-static void arena_warp(char *me) {
-    int north = g_arena_role != 2;
-    float local[3] = {ARENA_CX, ARENA_CY + 3, ARENA_CZ + (north ? ARENA_SPOT : -ARENA_SPOT)}, before[3] = {0, 0, 0};
+// The table: LobbyMenuParam 1000 (text 102000, the hub travel menu's first row) moves the player to point 10002200
+// ("マッチングメニュー用ワープポイント", MSB 1.8 10.7 69.0), the expedition table. Placed there the same way as the spots.
+static const float ARENA_TABLE[3] = {1.8f, 10.7f + 1, 69.0f};
+static void arena_place(char *me, const float *local, int turn, float yaw, const char *what) {  // turn 0: own rotation kept
+    float before[3] = {0, 0, 0};
     _Alignas(16) float pos[4] = {0, 0, 0, 0}, rot[4] = {0, 0, 0, 0};
     unsigned block = HUB_BLOCK;
-    if (!me || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(pos, local, &block))
+    if (!me || !((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(pos, (float *)local, &block))
         return (void)logf("arena: warp: no character or the hub block not there");
     df_chr_pos(me, before);
     pos[3] = 1;
     ((void (*)(char *, float *))(g_base + 0x3ceb20))(me, rot);
     float was = rot[1];
-    rot[1] = north ? 3.14159265f : 0.0f, rot[3] = 0;
+    if (turn) rot[1] = yaw, rot[3] = 0;
     arena_add(me, 90071613);
     ((void (*)(char *, float *, float *))(g_base + 0x3daa70))(me, pos, rot);
-    logf("arena: warped to the %s spot (hub frame %.1f %.1f %.1f = now %.1f %.1f %.1f; before %.1f %.1f %.1f), rotation y %.3f -> %.3f", north ? "north" : "south",
+    logf("arena: warped to %s (hub frame %.1f %.1f %.1f = now %.1f %.1f %.1f; before %.1f %.1f %.1f), rotation y %.3f -> %.3f", what,
          local[0], local[1], local[2], pos[0], pos[1], pos[2], before[0], before[1], before[2], was, rot[1]);
+}
+static void arena_warp(char *me) {
+    int north = g_arena_role != 2;
+    float local[3] = {ARENA_CX, ARENA_CY + 3, ARENA_CZ + (north ? ARENA_SPOT : -ARENA_SPOT)};
+    arena_place(me, local, 1, north ? 3.14159265f : 0.0f, north ? "the north spot" : "the south spot");
 }
 static void arena_publish(void) {
     char t[8];
@@ -609,6 +619,7 @@ static void arena_stop(const char *why, int cancelled) {
     int role = g_arena_role, was = g_arena;
     logf("arena: over (%s), state %d role %d, score lost %d / won %d", why, was, role, g_arena_lost, g_arena_theirs);
     g_arena = ARENA_OFF;
+    if (g_arena_move_at) g_arena_move_at = 0, g_arena_fade_back_at = GetTickCount() | 1;  // stopped while the screen was black
     if (me && was == ARENA_DUEL) {
         arena_rem(me, ARENA_NODEAD), arena_rem(me, ARENA_NO_SPARRING);
         arena_weapons("duel over");
@@ -750,11 +761,27 @@ static void arena_frame(int step, int here) {
         else if (!gone) gone = now | 1;
         else if (now - gone > 10000) return arena_stop("the opponent is gone", 0);
     }
-    if (g_arena_end_at) {
-        if ((int)(now - g_arena_end_at) >= 0) arena_stop("the duel is decided", 0);
+    if (g_arena_end_at) {  // decided: the result on screen 6 s, then black, the table, the end, the fade back (arena_fade_frame)
+        if ((int)(now - g_arena_end_at) >= 0 && !g_arena_move_at) {
+            df_fade(1.0f, 0.5f, 1);
+            g_arena_move_at = (now + 600) | 1;
+        } else if (g_arena_move_at && (int)(now - g_arena_move_at) >= 0) {
+            g_arena_move_at = 0;
+            if (me && g_arena_role != 2) arena_place(me, ARENA_TABLE, 0, 0, "the expedition table (point 10002200)");
+            arena_stop("the duel is decided", 0);
+            g_arena_fade_back_at = (now + 400) | 1;
+        }
         return;
     }
     if (!me) return;
+    if (g_arena_move_at) {  // between rounds: the screen is black, both go back, full HP
+        if ((int)(now - g_arena_move_at) < 0) return;
+        g_arena_move_at = 0;
+        arena_refill(me);
+        arena_warp(me);
+        g_arena_round_at = now, g_arena_fade_back_at = (now + 400) | 1;
+        return;
+    }
     static DWORD next_fx, next_round;
     if ((int)(now - next_fx) >= 0) {
         next_fx = now + 500;
@@ -783,19 +810,25 @@ static void arena_frame(int step, int here) {
             logf("arena: 1.5 s in: 9621 %d 103400 %d 103420 %d noDead %d, level %d, flag %d", speffect_on(me, 9621), speffect_on(me, 103400),
                  speffect_on(me, ARENA_NO_SPARRING), speffect_on(me, ARENA_NODEAD), pd ? *(int *)(pd + 0x68) : -1, two_flag(ARENA_FLAG_FIGHT, 0, 0));
         }
-        // The ring, in the hub frame for both (us through 0x631740, the centre a hub-frame constant): in the flames
-        // ARENA_BURN_PCT of max HP each half second, past them HP 1, which the round check below counts as a lost round.
+    }
+    // The ring, every frame, in the hub frame for both (us through 0x631740, the centre a hub-frame constant): the
+    // first step into the flames burns ARENA_BURN_PCT of max HP at once, then every half second; past them HP 1, which
+    // the round check below counts as a lost round.
+    {
+        static DWORD next_burn;
+        char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
         _Alignas(16) float w[4] = {0, 0, 0, 0}, h[4] = {0, 0, 0, 0};
         unsigned block = HUB_BLOCK;
         char **m = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
-        if (m && *m && pd && df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
+        if (m && *m && pd && !IsBadReadPtr(pd, 0x20) && df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
             float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ, d = __builtin_sqrtf(dx * dx + dz * dz);
             int *hp = (int *)(*m + 0x140), was = *hp, burn = *(int *)(pd + 0x18) * ARENA_BURN_PCT / 100;
-            if (d > ARENA_OUT && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
-            else if (d > ARENA_FIRE && was > 1) {
+            if (d <= ARENA_FIRE) next_burn = 0;
+            else if (d > ARENA_OUT && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
+            else if (was > 1 && (!next_burn || (int)(now - next_burn) >= 0)) {
                 *hp = was - burn > 1 ? was - burn : 1;
-                static DWORD burn_told;
-                if (now - burn_told > 3000) burn_told = now, logf("arena: in the flames (%.1f m): HP %d -> %d", d, was, *hp);
+                if (!next_burn) logf("arena: into the flames (%.1f m): HP %d -> %d at once, then every 0.5 s", d, was, *hp);
+                next_burn = (now + 500) | 1;
             }
         }
     }
@@ -812,15 +845,19 @@ static void arena_frame(int step, int here) {
     logf("arena: round %d to %s, score %d:%d", round, i_lost ? "the opponent" : "us", theirs, mine);
     if (mine >= ARENA_WINS || theirs >= ARENA_WINS) {
         snprintf(arg, sizeof arg, "%d:%d", theirs, mine);
+        clear_notices();  // dev.99: the result waited behind the round notice (one at a time, ~6 s) and the end's clear took it
         notice_with(theirs >= ARENA_WINS ? 131201 : 131202, arg);
         arena_refill(me);
         g_arena_end_at = (now + 6000) | 1;
         return;
     }
+    clear_notices();
     notice_with(i_lost ? 131200 : 131199, arg);
-    arena_refill(me);
-    arena_warp(me);
-    g_arena_round_at = now;
+    df_fade(1.0f, 0.5f, 1);  // as the game's own Shore duel moves the player: Fade to Black 1.0, the warp, Fade to Black 0.0
+    g_arena_move_at = (now + 600) | 1;
+}
+static void arena_fade_frame(void) {  // the fade back, also after arena_stop
+    if (g_arena_fade_back_at && (int)(GetTickCount() - g_arena_fade_back_at) >= 0) g_arena_fade_back_at = 0, df_fade(0.0f, 0.5f, 0);
 }
 
 // A duel cut short (the game closed mid-duel) would leave ARENA_FLAG_FIGHT on, and 9621 would no longer come back around
@@ -850,4 +887,5 @@ static void hub_frame(int step) {
     hub_rocks_check(here);
     arena_rocks_shown(here);
     arena_frame(step, here);
+    arena_fade_frame();
 }
