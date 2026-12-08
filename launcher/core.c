@@ -4010,45 +4010,80 @@ static const u32 FOG_807070[][3] = {
 // does. Entity id 0 in the templates. Height: the sand sample of the dev.93 probe nearest to each origin; the DLL
 // measures the ground at the origins in the game (hub-rocks.txt next to the DLL, centimetres) for the next correction.
 #define ROCK_N 10
-#define ROCK_R 21.0
+#define ROCK_R 23.0  // owner after dev.96: 2 m further out than 21
 #define ROCK_CX 74.0
 #define ROCK_CZ (-70.1)
 #define ROCK_734_ANGLE (-151.92)  // AEG574_734_3005 (48.08, -83.93) around the centre: atan2(-13.83, -25.92)
 #define ROCK_775_SLOT 6           // angle 232 (south-west, the sea side): 12.3 m to the nearest asset at 30 m out (slot 2: 13.1 m, but between the arena and the hub)
-#define ROCK_775_R 30.0
+#define ROCK_775_R 32.0  // 2 m further out too
 static const double ROCK_AVOID[3] = {67.2, 108.9, 250.9};  // AEG574_192_1005, AEG099_065_9008, AEG574_232_3001 around the centre
-static const float ROCK_SAND[][3] = {  // dev.93 rock probe, sand (hits 0100000e / 0100001b) within 45 m of the centre
+static const float ROCK_SAND[][3] = {  // rock probe sand (hits 0100000e / 0100001b) within 50 m of the centre, dev.93 and dev.96
     {31.9f, -16.4f, -61.9f},
     {34.1f, -11.8f, -49.7f},
     {35.0f, -16.1f, -61.9f},
+    {35.7f, -11.3f, -43.0f},
+    {38.3f, -12.0f, -44.4f},
     {40.6f, -15.2f, -59.8f},
+    {41.0f, -12.8f, -45.9f},
     {41.8f, -12.3f, -41.5f},
     {42.4f, -14.9f, -58.0f},
+    {43.6f, -13.4f, -47.2f},
     {43.8f, -15.1f, -59.2f},
     {44.5f, -14.4f, -55.8f},
     {44.7f, -12.7f, -41.4f},
     {44.8f, -15.5f, -61.9f},
     {46.0f, -16.1f, -67.8f},
+    {46.7f, -13.7f, -47.9f},
     {48.5f, -16.5f, -73.2f},
     {48.6f, -14.1f, -51.6f},
     {48.7f, -17.0f, -76.2f},
+    {49.8f, -13.9f, -48.4f},
     {50.7f, -13.0f, -40.5f},
     {52.2f, -13.7f, -46.7f},
     {52.7f, -17.0f, -76.4f},
     {53.6f, -13.5f, -44.0f},
+    {54.8f, -16.2f, -69.8f},
     {56.7f, -13.6f, -41.1f},
+    {56.9f, -15.7f, -64.1f},
+    {57.8f, -18.0f, -87.4f},
+    {58.7f, -17.6f, -81.0f},
     {58.9f, -17.1f, -76.4f},
     {59.6f, -14.0f, -41.7f},
+    {61.0f, -15.3f, -58.7f},
     {62.5f, -14.3f, -42.3f},
     {65.5f, -14.7f, -43.0f},
     {66.8f, -17.2f, -74.5f},
+    {67.3f, -18.0f, -82.1f},
+    {67.9f, -17.8f, -79.2f},
+    {68.4f, -17.5f, -76.2f},
     {68.4f, -15.0f, -43.6f},
+    {68.8f, -17.1f, -73.5f},
     {71.5f, -15.3f, -44.2f},
+    {72.3f, -17.6f, -75.4f},
+    {72.4f, -17.1f, -71.2f},
+    {73.9f, -18.0f, -78.9f},
     {73.9f, -16.8f, -68.0f},
     {74.4f, -15.6f, -44.9f},
+    {74.7f, -18.3f, -83.4f},
+    {75.5f, -16.7f, -67.1f},
+    {75.7f, -17.5f, -73.4f},
     {77.5f, -16.3f, -45.7f},
+    {78.8f, -17.1f, -67.3f},
+    {80.1f, -17.8f, -75.1f},
     {80.2f, -16.8f, -46.9f},
+    {80.7f, -18.9f, -86.7f},
+    {80.8f, -17.5f, -69.2f},
+    {81.1f, -17.8f, -73.6f},
+    {81.2f, -16.9f, -59.9f},
+    {82.9f, -18.4f, -80.4f},
+    {83.5f, -18.1f, -76.0f},
+    {84.0f, -19.0f, -85.2f},
+    {85.2f, -18.8f, -82.3f},
     {85.7f, -17.7f, -50.1f},
+    {86.1f, -18.4f, -75.5f},
+    {90.7f, -18.2f, -62.6f},
+    {92.1f, -18.5f, -60.2f},
+    {92.4f, -18.5f, -68.7f},
 };
 static void rock_sincos(double deg, double *s, double *c) {  // no libm in the launcher: Taylor series after reduction
     double a = deg - 360.0 * (long)(deg / 360.0);
@@ -4148,8 +4183,17 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
         if (mi < 0 || mi >= nm) return free(d.p), logf_("hub-rocks: template model index out of range"), 0;
         wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
         parts[np + added++] = e;
-        logf_("hub-rocks: %s at %.1f %.1f %.1f (angle %.0f, %.0f m from the centre, sand sample %.1f m away), rotation %.1f %.1f %.1f, scale %.2f", name,
-              x, y, zz, a, r, (double)__builtin_sqrtf(bd), rx, yaw, rz, sc);
+        float closest_d = 1e30f;  // the nearest asset of the game's map (in the ground plane), for the overlap check
+        char closest_name[64] = "";
+        for (int i = 0; i < H.l[PARTS].n; i++) {
+            const u8 *q = H.l[PARTS].e[i].p;
+            if (rd32(q + 0xc) != 13 || (rd_f32(q + 0x20) == 0 && rd_f32(q + 0x24) == 0 && rd_f32(q + 0x28) == 0)) continue;
+            float dx = rd_f32(q + 0x20) - x, dz = rd_f32(q + 0x28) - zz, dd = dx * dx + dz * dz;
+            if (dd < closest_d) closest_d = dd, msb_name(H.l[PARTS].e[i], closest_name, sizeof closest_name);
+        }
+        logf_("hub-rocks: %s at %.1f %.1f %.1f (angle %.0f, %.0f m from the centre, sand sample %.1f m away), rotation %.1f %.1f %.1f, scale %.2f; "
+              "nearest asset of the map %s %.1f m away", name, x, y, zz, a, r, (double)__builtin_sqrtf(bd), rx, yaw, rz, sc, closest_name,
+              (double)__builtin_sqrtf(closest_d));
         // centimetres as whole numbers: the launcher's locale may write "94,19" for a float (dev.95), the DLL reads "%d"
         at += snprintf(text + at, sizeof text - at, "%s %d %d %d\n", name, (int)(x * 100 + (x < 0 ? -0.5f : 0.5f)), (int)(y * 100 + (y < 0 ? -0.5f : 0.5f)),
                        (int)(zz * 100 + (zz < 0 ? -0.5f : 0.5f)));

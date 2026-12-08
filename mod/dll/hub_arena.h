@@ -397,7 +397,7 @@ static void hub_rock_probe(int here) {
 // Spectator rocks (hub-rocks): the launcher wrote them into m10_00_00_00 and their names and origins (hub / MSB frame)
 // into hub-rocks.txt next to the DLL. 5 s into a hub visit and every 60 s after (dev.94 logged none of these lines;
 // each step now says where it is), the ground ray at each origin (from 15 m above, 30 m
-// down: the first thing hit, the rock's own collision if the copy has one) and 5 m from it towards the arena centre
+// down: the first thing hit, the rock's own collision if the copy has one) and 10 m from it towards the arena centre
 // (the sand next to it), in the hub frame, against the written y; the next build corrects the heights from this.
 static void hub_rocks_check(int here) {
     static DWORD since, next;
@@ -428,9 +428,9 @@ static void hub_rocks_check(int here) {
             float gy[2] = {0, 0};
             unsigned id[2] = {0, 0};
             int got[2] = {0, 0};
-            for (int k = 0; k < 2; k++) {  // 0: the origin, 1: 5 m towards the centre
+            for (int k = 0; k < 2; k++) {  // 0: the origin, 1: 10 m towards the centre (dev.96: at 5 m the ray still met the 734 copy)
                 float dx = RING_CENTRE_X - x, dz = RING_CENTRE_Z - z, len = __builtin_sqrtf(dx * dx + dz * dz);
-                float px = k && len > 0 ? x + 5 * dx / len : x, pz = k && len > 0 ? z + 5 * dz / len : z;
+                float px = k && len > 0 ? x + 10 * dx / len : x, pz = k && len > 0 ? z + 10 * dz / len : z;
                 _Alignas(16) float local[4] = {px, y + 15, pz, 0}, from[4], by[4] = {0, -30, 0, 0}, at[4], nrm[4], hw[4], hh[4];
                 if (!((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631530))(from, local, &block)) continue;
                 from[3] = 0;
@@ -444,7 +444,7 @@ static void hub_rocks_check(int here) {
                     gy[k] = hh[1];
                 }
             }
-            logf("hub rocks: %s written at %.1f %.1f %.1f | first hit from above at the origin: %s%.1f (%+.1f m, id %08x) | sand 5 m towards the "
+            logf("hub rocks: %s written at %.1f %.1f %.1f | first hit from above at the origin: %s%.1f (%+.1f m, id %08x) | sand 10 m towards the "
                  "centre: %s%.1f (%+.1f m against the written y, id %08x)", name, x, y, z, got[0] ? "" : "none ", gy[0], gy[0] - y, id[0],
                  got[1] ? "" : "none ", gy[1], gy[1] - y, id[1]);
         }
