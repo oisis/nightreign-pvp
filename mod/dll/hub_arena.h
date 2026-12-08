@@ -217,12 +217,13 @@ static void hub_fire_frame(int here) {
         return;
     }
     DWORD now = GetTickCount();
+    int diag = setting(S_HUB_FIRE_TEST) || g_debug_log;  // the measurements and the live settings: test / debug log only
     float dt = on ? (now - last_tick) / 1000.0f : 0;
     last_tick = now;
     char *pa = *(char **)(g_base + 0x3c13158);
     float gmin = pa ? *(float *)(pa + 0x338) : -1, gmax = pa ? *(float *)(pa + 0x33c) : -1;
     int game_ok = gmin >= 0.05f && gmax >= gmin && gmax <= 30;
-    if (!on || (int)(now - next_read) >= 0) {
+    if (!on || (diag && (int)(now - next_read) >= 0)) {
         ring_cfg r;
         hub_fire_read(&r);
         next_read = now + 2000;
@@ -283,7 +284,7 @@ static void hub_fire_frame(int here) {
                 unsigned id = 807011;
                 ((void **(*)(char *, void **, unsigned *, char *))(g_base + 0xedce20))(mgr, &ref, &id, extra + 0x10);
                 if (ref) ((void (*)(void **, float *))(g_base + 0xed60c0))(&ref, m), spawns++, rate_spawns++;
-                if (i == 0 && k == 0 && ref) {  // segment 0: keep the newest for the measurement
+                if (diag && i == 0 && k == 0 && ref) {  // segment 0: keep the newest for the measurement
                     if (kept) ((void (*)(void **))(g_base + 0x2577b0))(&kept);
                     kept = ref, kept_at = now, kept_r = kept_t = -9;
                 } else ((void (*)(void **))(g_base + 0x2577b0))(&ref);
@@ -293,7 +294,7 @@ static void hub_fire_frame(int here) {
         sn = sn * step_c + cs * step_s, cs = t;
     }
     }
-    if ((int)(now - next_sum) >= 0) {
+    if (diag && (int)(now - next_sum) >= 0) {
         next_sum = now + 30000;
         float p[3] = {0, 0, 0};
         char *me = local_player();
@@ -403,7 +404,7 @@ static void hub_rock_probe(int here) {
 static void hub_rocks_check(int here) {
     static DWORD since, next;
     static int runs;
-    if (!setting(S_HUB_ROCKS)) return;
+    if (!setting(S_HUB_ROCK_PROBE) && !g_debug_log) return;  // the ground check: test / debug log only
     if (here != 1) { since = 0; return; }
     if (!since) since = GetTickCount() | 1, next = since + 5000, logf("hub rocks: in the hub; ground check at the rock origins in 5 s, then every 60 s");
     if ((int)(GetTickCount() - next) < 0) return;
@@ -515,7 +516,7 @@ static int g_arena_lost, g_arena_theirs, g_arena_seen, g_arena_hub_fx, g_arena_f
 static u64 g_arena_switch_to;
 static DWORD g_arena_begun, g_arena_move_at, g_arena_fade_back_at, g_arena_fade_at, g_arena_after_at;
 static int g_arena_after, g_arena_after2, g_arena_final;
-static DWORD g_arena_reshow_at;
+static DWORD g_arena_reshow_at, g_arena_round_start, g_arena_edges_read;  // duel start tick; the flame edges read for it
 // The result stays ARENA_RESULT_MS (owner: 10-15 s) before the table; how long the game keeps a banner up is its
 // layout's (not read), so the two result banners are shown once more halfway.
 #define ARENA_RESULT_MS 12000  // the banners after the respawn
@@ -651,7 +652,7 @@ static void arena_duel_begin(const char *why) {
     arena_weapons("duel begins");
     arena_publish();
     arena_warp(me);
-    g_arena_round_at = g_arena_begun = GetTickCount() | 1;
+    g_arena_round_at = g_arena_begun = g_arena_round_start = GetTickCount() | 1;
     arena_banner(1200, "COMMENCE");
     logf("arena: duel begins (%s; role %s): hub effects before 9621 %d 103400 %d; flag %d %d -> %d (effects added now show from the next frame)",
          why, g_arena_role == 1 ? "host" : g_arena_role == 2 ? "joiner" : "solo", g_arena_hub_fx & 1, g_arena_hub_fx >> 1 & 1, ARENA_FLAG_FIGHT,
@@ -712,7 +713,6 @@ static void arena_toggle(void) {
 static void arena_rocks_shown(int here) {
     static int applied = -1;
     static DWORD next;
-    if (!setting(S_HUB_ROCKS)) return;
     if (here != 1) { applied = -1; return; }
     int want = g_arena == ARENA_DUEL;
     if (applied == want || (int)(GetTickCount() - next) < 0) return;
@@ -740,7 +740,7 @@ static void arena_rocks_shown(int here) {
     }
     static int told = -9;
     if (done != told) told = done, logf("arena: rocks %s: %d of %d copies answered (entity enable / collision)", want ? "shown" : "hidden", done, all);
-    if (all && done == all) applied = want;
+    if (done == all) applied = want;  // all answered (none listed: no rocks built, nothing to do)
 }
 static void arena_frame(int step, int here) {
     (void)step;
@@ -863,8 +863,8 @@ static void arena_frame(int step, int here) {
     {
         static DWORD next_burn, next_read, next_dist;
         static float fire = ARENA_FIRE, out = ARENA_OUT;
-        if ((int)(now - next_read) >= 0) {
-            next_read = now + 2000;
+        if (g_arena_edges_read != g_arena_round_start || (g_debug_log && (int)(now - next_read) >= 0)) {  // each duel; live with debug-log
+            g_arena_edges_read = g_arena_round_start, next_read = now + 2000;
             char path[MAX_PATH], text[4096];
             next_to_dll(path, sizeof path, "test-settings.toml");
             FILE *f = fopen(path, "rb");
@@ -882,7 +882,7 @@ static void arena_frame(int step, int here) {
         if (m && *m && pd && !IsBadReadPtr(pd, 0x20) && df_chr_pos(me, w) && ((unsigned char (*)(float *, float *, unsigned *))(g_base + 0x631740))(h, w, &block)) {
             float dx = h[0] - ARENA_CX, dz = h[2] - ARENA_CZ, d = __builtin_sqrtf(dx * dx + dz * dz);
             int *hp = (int *)(*m + 0x140), was = *hp, burn = *(int *)(pd + 0x18) * ARENA_BURN_PCT / 100;
-            if (d > 12 && d < 20 && (int)(now - next_dist) >= 0) next_dist = now + 250, logf("arena: ring distance %.2f m (HP %d)", d, was);
+            if (g_debug_log && d > 12 && d < 20 && (int)(now - next_dist) >= 0) next_dist = now + 250, logf("arena: ring distance %.2f m (HP %d)", d, was);
             if (d <= fire) next_burn = 0;
             else if (d > out && was > 1) *hp = 1, logf("arena: out of the ring (%.1f m): HP %d -> 1, the round is lost", d, was);
             else if (was > 1 && (!next_burn || (int)(now - next_burn) >= 0)) {
@@ -941,17 +941,16 @@ static void arena_flag_check(void) {
 }
 static void hub_frame(int step) {
     arena_flag_check();
-    if (!setting(S_HUB_HOST) && !setting(S_HUB_JOIN) && !setting(S_HUB_FIRE_TEST) && !setting(S_HUB_ROCK_PROBE) && !setting(S_HUB_ROCKS) && !g_arena &&
-        !g_arena_role)
-        return;
     int here = hub_here();
+    arena_rocks_shown(here);  // the spectator rocks: hidden in the hub, shown in a duel (always built)
+    arena_fade_frame();       // also after a duel ended (the fade back after the table)
+    int tests = setting(S_HUB_HOST) || setting(S_HUB_JOIN) || setting(S_HUB_DUEL) || setting(S_HUB_FIRE_TEST) || setting(S_HUB_ROCK_PROBE);
+    if (!tests && !g_arena && !g_arena_role) return;
     hub_host_frame(step, here);
-    if (here == 1 || g_hub_hosting || (hub_join_mode() && g_join == 4)) hub_watch(step);
+    if ((tests || g_debug_log) && (here == 1 || g_hub_hosting || (hub_join_mode() && g_join == 4))) hub_watch(step);  // diagnostics
     hub_join_frame(here);
     hub_fire_frame(here);
     hub_rock_probe(here);
     hub_rocks_check(here);
-    arena_rocks_shown(here);
     arena_frame(step, here);
-    arena_fade_frame();
 }

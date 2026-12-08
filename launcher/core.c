@@ -39,7 +39,7 @@ typedef uint64_t u64;
 typedef struct { u8 *p; size_t n; } buf;
 
 #define TEXT_TARGET_FMG "\\CL_MenuText.fmg"
-#define BUILD_FORMAT 52
+#define BUILD_FORMAT 53
 #define BOSS_DEATHS_MIN 100  // the game (1.3.3) has 158 such flags; fewer = its event scripts changed
 
 static const char *LANGS[] = {"araae", "deude", "engus", "frafr", "itait", "jpnjp", "korkr", "polpl",
@@ -2454,7 +2454,7 @@ static int build_regulation(const char *game_dir) {
     } else if (!map_tables(bundle, map_index, maps)) {
         logf_("The game's map pattern tables look different than expected; the two-region maps cannot be built. The game may have been updated; the mod needs an update too.");
     } else {
-        if (g_set[S_HUB_ROCKS]) hub_rock_hits(bundle);
+        hub_rock_hits(bundle);
         int fte_index = bnd4_find(bundle, FE_TEXT_PARAM);
         buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index)) : (buf){0};
         if (!fte.p) logf_("The game's FeTextEffectParam looks different than expected: the Arena's result banners are left out");
@@ -4047,7 +4047,7 @@ static const u32 FOG_807070[][3] = {
     {0x45b8, 0x3f40c0c1, 0x3f276c8b}, {0x45bc, 0x3f40c0c1, 0x3f4ccccd}, {0x45c4, 0x3f40c0c1, 0x3f051eb8}, {0x45c8, 0x3f40c0c1, 0x3f276c8b},
     {0x45cc, 0x3f40c0c1, 0x3f4ccccd}, {0x45d4, 0x3f40c0c1, 0x3f051eb8}, {0x45d8, 0x3f40c0c1, 0x3f276c8b}, {0x45dc, 0x3f40c0c1, 0x3f4ccccd},
 };
-// --- Spectator rocks around the hub arena (test setting hub-rocks) --------------------------------------------------
+// --- Spectator rocks around the hub arena (always) -----------------------------------------------------------------
 // The hub's map m10_00_00_00 gets more asset parts on a ROCK_R m circle around the arena centre (the DLL ring's centre:
 // the Shore point 24.0 -8.4 -35.1 + dx 50, dy -8.5, dz -35, in the map's own frame, which is the MSB's), every 36
 // degrees, the start angle the whole degree that keeps them farthest from the three assets already on that circle.
@@ -4158,7 +4158,6 @@ static int build_hub_rocks(const char *game_dir, buf bhd0, const char *bdt0) {
     char list_path[1300];
     snprintf(list_path, sizeof list_path, "%s" SEP "work" SEP "native" SEP "hub-rocks.txt", g_app);
     remove(list_path);
-    if (!g_set[S_HUB_ROCKS]) return 1;
     buf z = archive_read(bhd0, bdt0, "/map/mapstudio/m10_00_00_00.msb.dcx"), bhd2 = {0};
     if (!z.p) {  // not in data0: data2, where the field's map files are
         char bhd_path[1100], bdt_path[1100];
@@ -4337,7 +4336,7 @@ int core_build(const char *game_dir) {
     // BUILD_FORMAT: bump when the set of files the launcher builds changes.
     snprintf(stamp, sizeof stamp, "%016llx%016llx", (unsigned long long)fnv1a64(enc.p, enc.n),
              (unsigned long long)(fnv1a64(dll.p, dll.n) + BUILD_FORMAT +
-                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53) + ((u64)(g_set[S_HUB_ROCKS] != 0) << 57)));
+                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53)));
     free(dll.p);
     buf old_stamp = read_file(stamp_path);
     int same = old_stamp.n == 32 && !memcmp(old_stamp.p, stamp, 32);
@@ -4381,7 +4380,7 @@ int core_build(const char *game_dir) {
         ok = 0, logf_("The game's camp scripts look different than expected. The game may have been updated; the mod needs an update too.");
     if (ok) build_fire_ring(game_dir, bhd, bdt_path);
     if (ok) build_final_gate(game_dir, bhd, bdt_path);
-    if (ok) ok = build_hub_rocks(game_dir, bhd, bdt_path);
+    if (ok && !build_hub_rocks(game_dir, bhd, bdt_path)) logf_("hub-rocks: not built; the Arena works without the spectator rocks");
     free(bhd.p);
     if (ok && !one_region()) ok = build_pair_halves(game_dir);
     if (!ok) return 0;
@@ -4631,7 +4630,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];
