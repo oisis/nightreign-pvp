@@ -107,11 +107,15 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131197, "Arena", "Arena"},
     {131198, "A duel on the Shore of the Roundtable Hold, best of three.\nBoth fighters at level 15.",
              "Pojedynek na Wybrze\xc5\xbcu Twierdzy, do dw\xc3\xb3" "ch wygranych.\nObaj walcz\xc4\x85" "cy na poziomie 15."},
-    {131199, "Round %s: you win (%s)", "Runda %s: wygrywasz (%s)"},
-    {131200, "Round %s: you lose (%s)", "Runda %s: przegrywasz (%s)"},
-    {131201, "You won the duel (%s)", "Wygra\xc5\x82" "e\xc5\x9b pojedynek (%s)"},
-    {131202, "You lost the duel (%s)", "Przegra\xc5\x82" "e\xc5\x9b pojedynek (%s)"},
-    {131203, "Next round: fight!", "Nast\xc4\x99pna runda: walcz!"},
+    // the result banners (FeTextEffectParam rows ARENA_TEXT_ROW.., text = these, in order)
+    {131199, "Round 1 won (1:0)", "Runda 1 wygrana (1:0)"},
+    {131200, "Round 1 lost (0:1)", "Runda 1 przegrana (0:1)"},
+    {131201, "Round 2 won (1:1)", "Runda 2 wygrana (1:1)"},
+    {131202, "Round 2 lost (1:1)", "Runda 2 przegrana (1:1)"},
+    {131203, "You won 2 of 2 rounds\nYou won the duel", "Wygrane rundy: 2 z 2\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131204, "You won 2 of 3 rounds\nYou won the duel", "Wygrane rundy: 2 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131205, "You won 0 of 2 rounds\nYou lost the duel", "Wygrane rundy: 0 z 2\nPrzegra\xc5\x82" "e\xc5\x9b pojedynek"},
+    {131206, "You won 1 of 3 rounds\nYou lost the duel", "Wygrane rundy: 1 z 3\nPrzegra\xc5\x82" "e\xc5\x9b pojedynek"},
 };
 #define OUR_TEXT_COUNT (sizeof OUR_TEXT / sizeof *OUR_TEXT)
 // Our item's texts (item_dlc01.msgbnd: GoodsName / GoodsInfo / GoodsCaption, id = the goods id). The caption names no
@@ -1084,6 +1088,25 @@ static buf param_insert_range(buf p, int template_id, int first_id, u32 n, u64 s
 #define TIER_COUNT 200
 #define CHALLENGE_ICON 21990
 #define CHALLENGE_PRICE 15000
+// The Arena's result banners: FeTextEffectParam (row 0x20 bytes: +4 textId, a CL_MenuText line, as every game row's
+// text is: 336008 "RIVAL FELLED", 423100 "The Night's tide grows stronger", ...) rows ARENA_TEXT_ROW.. +7, copies of
+// row 4200 (layout 4200, the sentence-sized banner of 423100), text 131199.. +7. The DLL shows them with the game's
+// call (0x1408b4c30, as 0x1407c52f0 shows 4200). Not found: the banners are left out, nothing else changes.
+#define FE_TEXT_PARAM "\\FeTextEffectParam.param"
+#define ARENA_TEXT_ROW 9600
+#define ARENA_TEXT_COUNT 8
+static buf arena_text_rows(buf p) {
+    buf cur = bnd4_copy(p);
+    for (int i = 0; cur.p && i < ARENA_TEXT_COUNT; i++) {
+        u8 *row = NULL;
+        buf next = param_insert_sorted(cur, 4200, ARENA_TEXT_ROW + i, 0x20, &row);
+        free(cur.p);
+        if (!next.p || rd32(row + 4) != 423100) return free(next.p), (buf){0};
+        wr32(row + 4, 131199 + (u32)i);
+        cur = next;
+    }
+    return cur;
+}
 static int day_flow_rows(buf *sp, buf *goods, buf *shop) {
     u8 *row = NULL;
     buf a = param_insert_sorted(*sp, SPEFFECT_TEMPLATE, CHALLENGE_SPEFFECT, SPEFFECT_SIZE, &row);
@@ -2430,6 +2453,9 @@ static int build_regulation(const char *game_dir) {
         logf_("The game's map pattern tables look different than expected; the two-region maps cannot be built. The game may have been updated; the mod needs an update too.");
     } else {
         if (g_set[S_HUB_ROCKS]) hub_rock_hits(bundle);
+        int fte_index = bnd4_find(bundle, FE_TEXT_PARAM);
+        buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index)) : (buf){0};
+        if (!fte.p) logf_("The game's FeTextEffectParam looks different than expected: the Arena's result banners are left out");
         // effectEndurance stays -1 (the template's): until removed; death removes it
         team_row[0x16D] = 16;                // changeTeamType 16
         wr32(team_row + 0x18C, 300050);      // vfxId1: red phantom look
@@ -2464,6 +2490,7 @@ static int build_regulation(const char *game_dir) {
         logf_("Day flow: item %d at the field merchant (rows 3007 / 3507 instead of the Small Pouch, %d runes), 8 item slots from the start, %d enemy tiers", CHALLENGE_GOODS, CHALLENGE_PRICE, TIER_COUNT);
         for (int t = 0; t < 4; t++)
             if (maps[t].p) cur = bnd4_replace(patched, map_index[t], maps[t]), free(patched.p), patched = cur;
+        if (fte.p) cur = bnd4_replace(patched, fte_index, fte), free(patched.p), patched = cur, free(fte.p);
         body = dcx_write(patched);
         size_t padded = (body.n + 15) / 16 * 16;
         buf out = {xalloc(16 + padded), 16 + padded};
