@@ -8,14 +8,14 @@
 
 enum { S_LOOT_TEST, S_DEBUG_LOG, S_NO_HOST, S_TEST_LEVEL, S_FLAG_LOG, S_MAP_DUMP, S_MAP_GROUP, S_ONE_REGION, S_BOSS_FLOW, S_REVIVE_HITS, S_ULT_PVP, S_PARTY, S_SLOT_TEST,
        S_VOICE, S_VOICE_KEY, S_VOICE_TEAM_KEY, S_VOICE_RANGE, S_VOICE_VOLUME, S_VOICE_PAD, S_VOICE_TEAM_PAD, S_VOICE_LOOPBACK,
-       S_VOICE_LEVEL, S_VOICE_DUCK, S_VOICE_DUCK_AMOUNT, S_HUB_HOST, S_HUB_JOIN, S_HUB_DUEL, S_HUB_FIRE_TEST, S_HUB_ROCK_PROBE, S_ARENA_SOLO, SETTINGS_COUNT };
+       S_VOICE_LEVEL, S_VOICE_DUCK, S_VOICE_DUCK_AMOUNT, S_HUB_HOST, S_HUB_JOIN, S_HUB_DUEL, S_HUB_FIRE_TEST, S_HUB_ROCK_PROBE, S_ARENA_SOLO, S_EVERGAOL_TEST, SETTINGS_COUNT };
 static const char *const SETTING_NAMES[SETTINGS_COUNT] = {"loot-test",
                                                           "debug-log", "no-host", "test-level", "flag-log",
                                                           "map-dump", "map-group", "one-region", "boss-flow", "revive-hits", "ult-pvp", "party", "slot-test",
                                                           "voice", "voice-key", "voice-team-key", "voice-range", "voice-volume",
                                                           "voice-pad", "voice-team-pad", "voice-loopback",
                                                           "voice-level", "voice-duck", "voice-duck-amount",
-                                                          "hub-host", "hub-join", "hub-duel", "hub-fire-test", "hub-rock-probe", "arena-solo"};
+                                                          "hub-host", "hub-join", "hub-duel", "hub-fire-test", "hub-rock-probe", "arena-solo", "evergaol-test"};
 // Settings whose value is free text (not true / false or a number): read with settings_text, skipped by settings_parse.
 // voice-mute: players never heard, Steam names or 17-digit Steam ids, separated by commas.
 // hub-fire-dx / -dy / -dz: the hub fire ring's offset from the Shore point in metres (signed, the hub map's own x / y / z);

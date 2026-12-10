@@ -3165,10 +3165,12 @@ static buf entry_unprefixed(buf e, u64 hdr) {
     for (u64 k = 8; k < hdr; k += 8) { u64 v = rd64(e.p + k); if (entry_offset_field(hdr, k) && v >= first && v <= e.n) wr64(o.p + k, v - first + at); }
     return o;
 }
-// Tile file t (x, z) + the woods half's moved parts and events on that tile. Models: by name, new ones copied from the
-// half after the last of their type; parts after the last of their type (assets are last), own index fields; events
-// after the last of their type, their part index remapped, event number +8 past the tile's highest.
-static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
+// Which of H's parts / events go into a tile file, and how far they move (x / y / z added to the position).
+typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; } msb_pick;
+// Tile file dt + the parts and events of H that k picks. Models: by name, new ones copied from H after the last of their
+// type; parts after the last of their type (assets are last), own index fields; events after the last of their type,
+// their part index remapped, event number +8 past the tile's highest. no_entity: the copies get entity id 0.
+static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *moved_parts, int *moved_events) {
     msb_file T, M;
     buf none = {0};
     if (!msb_parse(dt, &T) || T.nl != 6) return none;
@@ -3179,12 +3181,12 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     for (int i = 0; i < nm; i++) mod[i] = dup_buf(T.l[MODEL].e[i]);
     for (int i = 0; i < np; i++) parts[i] = dup_buf(T.l[PARTS].e[i]);
     for (int i = 0; i < ne; i++) ev[i] = dup_buf(T.l[EVENT].e[i]);
-    int hp = H->l[PARTS].n, *new_index = xalloc(sizeof(int) * (hp + 1)), hx, hz;
+    int hp = H->l[PARTS].n, *new_index = xalloc(sizeof(int) * (hp + 1));
     char a[64], b[64];
     for (int i = 0; i < hp; i++) new_index[i] = -1;
     for (int i = 0; i < hp && np < T.l[PARTS].n + cap; i++) {
         buf src = H->l[PARTS].e[i];
-        if (!woods_moved_part(src) || !msb_tile(src, &hx, &hz) || hx != x || hz != z || msb_tile_variant(src) != v) continue;
+        if (!k->part(src, k->ctx)) continue;
         int hm = (int)rd32(src.p + 0x14), mi = -1;
         if (hm < 0 || hm >= H->l[MODEL].n) return none;
         msb_name(H->l[MODEL].e[hm], a, sizeof a);
@@ -3205,8 +3207,9 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
             msb_name(parts[k], c, sizeof c);
             if (!strcmp(b, c)) { free(e.p), e = dup_buf(src); break; }
         }
-        float lx = rd_f32(e.p + 0x20) - (float)((x - (x < 44 ? 42 : 46)) * 256 + 128), lz = rd_f32(e.p + 0x28) - (float)((z - 38) * 256 + 128);
-        wr_f32(e.p + 0x20, lx), wr_f32(e.p + 0x28, lz);
+        for (int c = 0; c < 3; c++) wr_f32(e.p + 0x20 + 4 * c, rd_f32(e.p + 0x20 + 4 * c) + k->d[c]);
+        u64 eo = k->no_entity && e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
+        if (eo && eo + 4 <= e.n) wr32(e.p + eo, 0);
         wr32(e.p + 0x14, (u32)mi), wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
         msb_name(e, b, sizeof b);
         const char *u = strrchr(b, '_');
@@ -3215,7 +3218,7 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     }
     for (int s = 0; s < H->l[EVENT].n && ne < T.l[EVENT].n + cap; s++) {
         buf src = H->l[EVENT].e[s];
-        if (!woods_moved_event(src) || !msb_tile(src, &hx, &hz) || hx != x || hz != z || msb_tile_variant(src) != v) continue;
+        if (!k->event || !k->event(src, k->ctx)) continue;
         buf e = entry_unprefixed(src, 0x30);
         u32 et = rd32(e.p + 0xc);
         u64 to = rd64(e.p + 0x20);
@@ -3254,6 +3257,23 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     msb_file R;
     if (!msb_parse(out, &R) || R.l[PARTS].n != np || R.l[EVENT].n != ne) { free(out.p); return none; }
     return out;
+}
+// Tile file t (x, z) + the woods half's moved parts and events on that tile, moved from the half's frame to the tile's.
+typedef struct { int x, z, v; } woods_tile;
+static int woods_part_on(buf e, const void *c) {
+    const woods_tile *t = c;
+    int x, z;
+    return woods_moved_part(e) && msb_tile(e, &x, &z) && x == t->x && z == t->z && msb_tile_variant(e) == t->v;
+}
+static int woods_event_on(buf e, const void *c) {
+    const woods_tile *t = c;
+    int x, z;
+    return woods_moved_event(e) && msb_tile(e, &x, &z) && x == t->x && z == t->z && msb_tile_variant(e) == t->v;
+}
+static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
+    woods_tile t = {x, z, v};
+    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0};
+    return msb_with_parts(dt, H, &k, moved_parts, moved_events);
 }
 // A (first variant, kept outside B's tiles) + B (on B's tiles) -> composed MSB; names_b gets the map-piece model names
 // (as "digits") of B's parts, whose files come from B's folder.
@@ -3545,6 +3565,48 @@ static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_pa
     if (ok) logf_("pair: region objects: %d parts and %d events in %d tile files", all_parts, all_events, tiles);
     return ok;
 }
+// evergaol-test (measurement, analysis 18): attach point 601's evergaol on the sea tile m60_46_38, in all four of its
+// variants (00 / 20 / 30 / 50; the pattern decides which one loads). An NR evergaol is the tile's bowl plate AEG001_169
+// (23.2 x 23.2 m, its own collision, flat at y 0 in the middle, 1.5 m at the rim; m60_42_39_00 "AEG001_169_2000" exactly
+// at the point) and the seal AEG099_170 of the small map (m46_50 "AEG099_170_9000" at the point, y 0); no walls (the
+// fight's bound is a 100 m distance in common_func 90015030). Both copied with entity id 0, the plate's middle at
+// (0, EG_Y, 0) of the tile: the sea is at y 0, the tile's own collision h463899 lies below (y -20).
+#define EG_Y 1.0f
+static int eg_named(buf e, const void *c) {
+    char nm[64];
+    msb_name(e, nm, sizeof nm);
+    return rd32(e.p + 0xc) == 13 && !strcmp(nm, c);
+}
+static buf eg_msb(const char *game_dir, buf bhd, const char *bdt_path, const char *name, msb_file *m) {
+    char from[300];
+    snprintf(from, sizeof from, "/map/mapstudio/%s.msb.dcx", name);
+    buf z = archive_read(bhd, bdt_path, from), d = z.p ? dcx_read(game_dir, z) : z, none = {0};
+    free(z.p);
+    if (!d.p || !msb_parse(d, m) || m->nl != 6) return logf_("evergaol-test: %s not read", name), free(d.p), none;
+    return d;
+}
+static int build_evergaol_test(const char *game_dir, buf bhd, const char *bdt_path) {
+    msb_file P, S;
+    buf pd = eg_msb(game_dir, bhd, bdt_path, "m60_42_39_00", &P), sd = pd.p ? eg_msb(game_dir, bhd, bdt_path, "m46_50_00_00", &S) : pd;
+    int ok = sd.p != NULL;
+    for (int v = 0; ok && v < 4; v++) {
+        static const int V[4] = {0, 2, 3, 5};
+        char nm[64];
+        snprintf(nm, sizeof nm, "m60_46_38_%d0", V[v]);
+        msb_file T;
+        buf td = eg_msb(game_dir, bhd, bdt_path, nm, &T), a = {0}, b = {0};
+        int parts = 0, events = 0;
+        msb_pick plate = {eg_named, NULL, "AEG001_169_2000", {125.4037f, EG_Y - 222.2788f, 102.9706f}, 1};
+        msb_pick seal = {eg_named, NULL, "AEG099_170_9000", {0, EG_Y, 0}, 1};
+        if (td.p) a = msb_with_parts(td, &P, &plate, &parts, &events);
+        if (a.p) b = msb_with_parts(a, &S, &seal, &parts, &events);
+        ok = b.p && parts == 2 && write_msb(nm, b);
+        logf_("evergaol-test: %s: %d parts added (plate AEG001_169, seal AEG099_170) at 0 %.1f 0%s", nm, parts, EG_Y, ok ? "" : "; FAILED");
+        free(td.p), free(a.p), free(b.p);
+    }
+    free(pd.p), free(sd.p);
+    return ok;
+}
 static int build_pair_halves(const char *game_dir) {
     char bhd_path[1100], bdt_path[1100];
     snprintf(bhd_path, sizeof bhd_path, "%s" SEP "data2.bhd", game_dir);
@@ -3555,6 +3617,7 @@ static int build_pair_halves(const char *game_dir) {
     rsa_use(DATA0_N, DATA0_E);
     if (!bhd.p || memcmp(bhd.p, "BHD5", 4)) return logf_("pair: data2 could not be read"), 0;
     int ok = build_woods_objects(game_dir, bhd, bdt_path);
+    if (ok && g_set[S_EVERGAOL_TEST]) ok = build_evergaol_test(game_dir, bhd, bdt_path);
     for (g_pair = 0; ok && g_pair < 4; g_pair++)
         for (int east = 0; ok && east < 2; east++)
             if (two_pair()->halves >> east & 1) ok = compose_one_half(game_dir, bhd, bdt_path, east);
@@ -4636,7 +4699,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];

@@ -1442,6 +1442,7 @@ static unsigned long long leave_tail_2910(char *sm, unsigned long long arg) {
 }
 static unsigned long long hub_init_gate_hook(void);  // hub_arena.h
 static void hub_init_gate2_install(void);  // hub_arena.h
+static void evergaol_test_frame(DWORD expedition_start);  // evergaol.h
 static void hook_jump(unsigned rva_site, unsigned rva_target, void *hook, const char *what) {
     unsigned char *site = (unsigned char *)g_base + rva_site;
     int expected = (int)(rva_target - (rva_site + 5));
@@ -7044,6 +7045,7 @@ static void host_expedition(int step) {
         static DWORD test_level_done;
         if (g_settings[S_TEST_LEVEL] > 0 && test_level_done != g_expedition_start_tick && GetTickCount() - g_expedition_start_tick > 5000)
             test_level_done = g_expedition_start_tick, level_apply(g_settings[S_TEST_LEVEL], "test-level (own expedition)");
+        evergaol_test_frame(g_expedition_start_tick);
         if (g_host_test == 1) {
             host_test_create();
             if (g_host_test == 1 && g_expedition_tick && GetTickCount() - g_expedition_tick > NET_READY_WAIT_MS) {
@@ -7085,6 +7087,7 @@ static void host_expedition(int step) {
 #include "overlay.h"
 #include "capacity.h"
 #include "day_flow.h"
+#include "evergaol.h"
 #include "aow_shop.h"
 #include "voice.h"
 #include "hub_arena.h"
