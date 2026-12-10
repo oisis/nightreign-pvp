@@ -1218,8 +1218,13 @@ static buf param_insert_ids(buf p, const int *ids, u32 n, const u8 *tmpl, u64 si
 // - ShopLineupParam (0x40): AOW_ROWS rows from AOW_SHOP_FIRST (t800006000 opens 3000-3499) and the same from
 //   AOW_SHOP_FIRST + 500 (3500-3999, its range while flag 7800 is on; the game's 3007 / 3507 pair the same way), copies
 //   of the game's 3100 (equipType +0x1b 6 = EquipParamCustomWeapon): +0x04 equipId AOW_CW_FIRST + k, +0x08 price
-//   AOW_PRICE, +0x10 stock flag 0, +0x14 release AOW_HIDDEN_FLAG, +0x18 sellQuantity -1, +0x38 the order (the game's
-//   rows count 1, 2, 3 there).
+//   AOW_PRICE, +0x10 stock flag 0, +0x14 release AOW_HIDDEN_FLAG, +0x18 sellQuantity -1, +0x38 the order AOW_ORDER + k.
+//   The order is the merchant's slot: the game's rows that share one are alternatives released one at a time (3008-3014
+//   all 1, flags 90000.., group 3020; 3100-3106 1..7 in group 3100), and the game's rows of 3000-4183 use 1-20 only.
+//   Up to 0.4.1 ours counted 1..56 in group 3100 as well, and the variants took the place of the stock weapons (owner,
+//   0.4.0). The dialog files each row under a 32-bit key of its item (+0x54, 0x140947caf: a row whose key is already
+//   there is merged); that this key is the order is NOT established (0x1408b9530 is obfuscated), but the game's own
+//   pattern above fits it. From AOW_ORDER on no game row shares one, and a higher order also lists them after the rest.
 // - AOW_HIDDEN_FLAG: in block 50 (50000-50999), which the game never lays out (fixed blocks 0-9 and 60-99, small maps
 //   from 12000; analysis 08 §1), so it reads 0 and a write is dropped; no script names a flag there (flags.tsv).
 // - EquipParamCustomWeapon (0x30): AOW_ROWS rows from AOW_CW_FIRST, copies of 3100's recipe (501000).
@@ -1231,6 +1236,7 @@ static buf param_insert_ids(buf p, const int *ids, u32 n, const u8 *tmpl, u64 si
 #define AOW_ROWS        56          // the most skills one weapon's table has (1.3.3: 56)
 #define AOW_SHOP_FIRST  3400
 #define AOW_CW_FIRST    90071800
+#define AOW_ORDER       21          // above every order of the game's merchant rows (1.3.3: 1-20)
 #define AOW_PRICE       5000        // ponytail: a temporary price (owner, 2026-12-07)
 #define AOW_HIDDEN_FLAG 50000
 #define CW_PARAM        "\\EquipParamCustomWeapon.param"
@@ -1247,11 +1253,11 @@ static int aow_rows(buf *shop, buf *cw, buf *aet, buf ae) {
     if (!s1.p) return 0;
     for (int k = 0; k < AOW_ROWS; k++, row += 0x40)
         wr32(row + 4, AOW_CW_FIRST + k), wr32(row + 8, AOW_PRICE), wr32(row + 0x10, 0), wr32(row + 0x14, AOW_HIDDEN_FLAG),
-            wr16(row + 0x18, 0xffff), wr16(row + 0x38, k + 1);
+            wr16(row + 0x18, 0xffff), wr16(row + 0x38, AOW_ORDER + k);
     buf s2 = param_insert_range(s1, AOW_SHOP_FIRST, AOW_SHOP_FIRST + 500, AOW_ROWS, 0x40, &row);
     free(s1.p);
     if (!s2.p) return 0;
-    for (int k = 0; k < AOW_ROWS; k++, row += 0x40) wr32(row + 4, AOW_CW_FIRST + k), wr16(row + 0x38, k + 1);
+    for (int k = 0; k < AOW_ROWS; k++, row += 0x40) wr32(row + 4, AOW_CW_FIRST + k), wr16(row + 0x38, AOW_ORDER + k);
     buf c = param_insert_range(*cw, recipe, AOW_CW_FIRST, AOW_ROWS, 0x30, &row);
     if (!c.p) return free(s2.p), 0;
     // passives without a table of their own id
