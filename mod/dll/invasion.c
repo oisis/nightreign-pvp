@@ -53,6 +53,7 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
 #define ARENA_ROW                 103       // "Arena": a 1v1 duel on the hub's Shore (arena.h)
+#define ARENA_BLOCK               0x3c2b2700u  // arena-world (test): m60_43_39_00, the evergaol of attach point 604 (arena_world.h)
 
 static char log_path[MAX_PATH];
 static char *g_base;
@@ -724,6 +725,8 @@ static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hol
 // Arena (the menu's Target list row ARENA_ROW, hub_arena.h): state, a start request seen, role 1 host / 2 joiner. The
 // arena runs on the hub-host / hub-join paths; the test settings keep them for diagnostics.
 static int g_arena, g_arena_pending, g_arena_role;
+// arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
+static int g_arena_world;
 static int hub_host_mode(void) { return setting(S_HUB_HOST) || g_arena_role == 1; }
 static int hub_join_mode(void) { return setting(S_HUB_JOIN) || g_arena_role == 2; }
 static int hub_duel_mode(void) { return setting(S_HUB_DUEL) || g_arena_role != 0; }
@@ -1442,6 +1445,7 @@ static unsigned long long leave_tail_2910(char *sm, unsigned long long arg) {
 }
 static unsigned long long hub_init_gate_hook(void);  // hub_arena.h
 static void hub_init_gate2_install(void);  // hub_arena.h
+static void arena_world_frame(int in_exped);  // arena_world.h
 static void hook_jump(unsigned rva_site, unsigned rva_target, void *hook, const char *what) {
     unsigned char *site = (unsigned char *)g_base + rva_site;
     int expected = (int)(rva_target - (rva_site + 5));
@@ -2939,6 +2943,13 @@ static void variant_set(unsigned *out, unsigned want, const char *what, unsigned
 }
 static unsigned *variant_hook(unsigned *out, unsigned *id, unsigned long long mode) {
     ((unsigned *(*)(unsigned *, unsigned *, unsigned long long))(g_base + 0x6ab7a0))(out, id, mode);
+    if (g_arena_world && !(mode & 0xff) && id && *id >> 24 == 60) {  // arena-world: the evergaol tile's _00, the rest empty
+        unsigned m = *id, x = m >> 16 & 0xff, z = m >> 8 & 0xff, lod = m & 0xf, top = m & 0xffffff00u;
+        if (lod == 0 && x >= 42 && x <= 45 && z >= 36 && z <= 39) *out = top == (ARENA_BLOCK & 0xffffff00u) ? top : top | 0x80;
+        if (lod == 1 && x >= 21 && x <= 22 && z >= 18 && z <= 19) *out = top | 0x81;
+        if (lod == 2 && x >= 10 && x <= 11 && z == 9) *out = top | 0x62;
+        return out;
+    }
     if ((mode & 0xff) || !g_two_active || g_pair < 0 || !id) return out;
     unsigned m = *id, x = m >> 16 & 0xff, z = m >> 8 & 0xff, lod = m & 0xf, top = m & 0xffffff00u;
     if (m >> 24 != 60) return out;
@@ -2973,7 +2984,7 @@ static unsigned long long sb_insert_hook(unsigned long long a1, unsigned long lo
                                            unsigned long long, unsigned long long, unsigned long long, unsigned long long);
     unsigned long long r = ((insert_t)(g_base + 0x6427b0))(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     char *ga = (char *)a1, *head = ga && !IsBadReadPtr(ga + 0xd0, 8) ? *(char **)(ga + 0xd0) : NULL;
-    if (!r || !g_two_active || g_pair < 0 || !head || IsBadReadPtr(head, 0x30)) return r;
+    if (!r || g_arena_world || !g_two_active || g_pair < 0 || !head || IsBadReadPtr(head, 0x30)) return r;  // arena-world: keys left unmatched
     static int logged;
     int guard = 0;
     for (char *n = *(char **)head; n && n != head && guard < 1024; guard++) {  // in order, from the leftmost
@@ -7036,7 +7047,7 @@ static void host_expedition(int step) {
             }
         }
         clock_frame(0);
-        boss_flow_frame(first_frame);
+        if (!g_arena_world) boss_flow_frame(first_frame);
         flag_log_frame();
         md_frame(g_expedition_start_tick);
         // test-level (test setting, own expedition only): the level set once, 5 s into the expedition,
@@ -7085,6 +7096,7 @@ static void host_expedition(int step) {
 #include "overlay.h"
 #include "capacity.h"
 #include "day_flow.h"
+#include "arena_world.h"
 #include "aow_shop.h"
 #include "voice.h"
 #include "hub_arena.h"
@@ -7699,7 +7711,8 @@ static void step_hook(void *ctrl, void *time, int step) {
     night_hide_frame(g_in_exped);
     if (g_in_exped) tile_log_frame();
     df_sb_registry_frame(g_in_exped);
-    day_flow_frame(g_in_exped);
+    day_flow_frame(g_in_exped && !g_arena_world);
+    arena_world_frame(g_in_exped);
     aow_shop_frame(g_in_exped);
     {  // a joiner's clock as the host's (owner, 2026-11-22): the same hold at 18:00 and jump to 23:00, from the host's day
        // and challenge as the joiner has taken them (df_state_sync, df_lobby_watch); the host's runs in host_expedition
@@ -7810,11 +7823,13 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
-    if (choice == 1) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
+    g_arena_world = arena && setting(S_ARENA_WORLD);  // arena-world (test): the Arena entry starts a solo expedition of one tile
+    if (choice == 1 || g_arena_world) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
-    g_arena_pending = arena;
+    g_arena_pending = arena && !g_arena_world;
+    if (g_arena_world) g_players_choice = 2, logf("arena-world (test): the Arena entry starts a solo expedition: only m60_43_39 (the evergaol of point 604)");
     g_summon_stop = 0;
     g_request_tick = GetTickCount();
     // something else chosen: the party wait ends (a summon search also for Team: a new party of its own)

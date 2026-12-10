@@ -3545,6 +3545,131 @@ static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_pa
     if (ok) logf_("pair: region objects: %d parts and %d events in %d tile files", all_parts, all_events, tiles);
     return ok;
 }
+// --- arena-world (test, analysis 18; owner 2026-12-10: the Arena keeps one tile, the evergaol's) -----------------------
+// The DLL gives every field tile but ARENA_TILE (42..45 x 36..39) the variant digit 8, the lod-1 quadrants (21..22 x
+// 18..19) 8 and the lod-2 halves (10..11 x 09) 6, only on an Arena expedition (variant_hook); no map of the game has
+// those digits (tile files 0..5, quadrants 0..5, halves 0..5 + the pairs' 7 / 9). Here their files: empty MSBs, and for
+// each tile the folder files of the sea tile m60_46_38_00 (no part uses them: the files a real tile variant has, h / l /
+// f collision archives with their entry names moved to the new tile, the rest bytes as in the archive, as the composed
+// halves' pieces and lighting are), for each half its own lighting. The evergaol tile keeps its _00 file (DLL).
+#define ARENA_TILE_X 43  // attach point 604: plate AEG001_169 at 99.79 101.23 82.09 in m60_43_39_00 (and _50), no enemy within 60 m
+#define ARENA_TILE_Z 39
+static u32 bhf_path_hash(const u8 *w, u64 n) {  // the archive's name hash over a UTF-16 name: "/" first, "\" as "/", lower case
+    u32 h = 0;
+    if (n && w[0] != '/' && w[0] != '\\') h = '/';
+    for (u64 i = 0; i < n; i++) {
+        u32 c = w[2 * i];
+        h = h * 37 + (c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? c + 32 : c);
+    }
+    return h;
+}
+// BHF4 entry names (+0x40 + 0x24 i, name offset +0x20) with "from" replaced by "to" (same length), the hash table
+// (+0x38: groups at +8, 0x00080810 at +0xc, then {count, start} per group and {hash, index} sorted by hash) rebuilt.
+// Returns 0 if the table rebuilt from the unchanged names is not the game's (format not as expected).
+static int bhf_rename(buf b, const char *from, const char *to) {
+    size_t fl = strlen(from);
+    if (b.n < 0x40 || memcmp(b.p, "BHF4", 4) || rd64(b.p + 0x20) != 0x24 || strlen(to) != fl) return 0;
+    u32 n = rd32(b.p + 0xc);
+    u64 ht = rd64(b.p + 0x38);
+    if (n > 64 || 0x40 + 0x24ull * n > b.n || ht + 0x10 > b.n || rd32(b.p + ht + 0xc) != 0x00080810) return 0;
+    u32 groups = rd32(b.p + ht + 8);
+    if (!groups || ht + 0x10 + 8ull * groups + 8ull * n > b.n) return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        u32 hash[64];
+        for (u32 i = 0; i < n; i++) {
+            u64 o = rd32(b.p + 0x40 + 0x24 * i + 0x20), len = 0;
+            while (o + 2 * len + 1 < b.n && (b.p[o + 2 * len] || b.p[o + 2 * len + 1])) len++;
+            for (u64 k = 0; pass && k + fl <= len; k++) {
+                size_t m = 0;
+                while (m < fl && b.p[o + 2 * (k + m)] == (u8)from[m] && !b.p[o + 2 * (k + m) + 1]) m++;
+                if (m == fl) for (m = 0; m < fl; m++) b.p[o + 2 * (k + m)] = (u8)to[m];
+            }
+            hash[i] = bhf_path_hash(b.p + o, len);
+        }
+        u8 *t = xalloc(8ull * groups + 8ull * n), *at = t + 8ull * groups;
+        u32 start = 0;
+        for (u32 g = 0; g < groups; g++) {  // {hash, index} ascending by hash, then index (as the game's files)
+            u32 cnt = 0;
+            for (u32 i = 0; i < n; i++) {
+                if (hash[i] % groups != g) continue;
+                u32 j = cnt;
+                while (j > 0 && rd32(at + 8 * (j - 1)) > hash[i]) memcpy(at + 8 * j, at + 8 * (j - 1), 8), j--;
+                wr32(at + 8 * j, hash[i]), wr32(at + 8 * j + 4, i), cnt++;
+            }
+            wr32(t + 8 * g, cnt), wr32(t + 8 * g + 4, start), start += cnt, at += 8 * cnt;
+        }
+        int same = !memcmp(b.p + ht + 0x10, t, 8ull * groups + 8ull * n);
+        if (pass) memcpy(b.p + ht + 0x10, t, 8ull * groups + 8ull * n);
+        free(t);
+        if (!pass && !same) return 0;
+    }
+    return 1;
+}
+static int arena_write(const char *rel, buf d) {  // work/build/map/<rel>
+    char to[1300];
+    snprintf(to, sizeof to, "%s" SEP "work" SEP "build" SEP "map" SEP "%s", g_app, rel);
+    for (char *c = to + strlen(g_app); *c; c++) if (*c == '/') *c = SEP[0];
+    make_parents(to);
+    return d.p && write_file(to, d.p, d.n);
+}
+// The folder files of m60/<an> under m60/<nn> (names "<an>_..." -> "<nn>_..."): lighting (envmap 00..06 x high / middle
+// / low, ivinfobnd) always; for a tile also the collision archives (h / l / f, entry names moved) and navigation.
+static int arena_copy_folder(buf bhd, const char *bdt, const char *an, const char *nn, int tile) {
+    static const char *const Q[3] = {"high", "middle", "low"};
+    char from[300], rel[300], suf[64];
+    int copied = 0;
+    for (int k = 0; k < 21 + 3 + (tile ? 3 * 2 + 2 : 0); k++) {
+        int bhf = 0;
+        if (k < 21) snprintf(suf, sizeof suf, "_envmap_%02d_%s_00.tpfbnd.dcx", k / 3, Q[k % 3]);
+        else if (k < 24) snprintf(suf, sizeof suf, "_%s.ivinfobnd.dcx", Q[k - 21]);
+        else if (k < 30) bhf = 1;
+        else snprintf(suf, sizeof suf, k == 30 ? ".nva.dcx" : ".nvmhktbnd.dcx");
+        if (bhf) {  // h60_46_38_00.hkxbhd / .hkxbdt
+            const char *ext = (k - 24) % 2 ? "hkxbdt" : "hkxbhd";
+            char kind = "hlf"[(k - 24) / 2];
+            snprintf(from, sizeof from, "/map/m60/%s/%c%s.%s", an, kind, an + 1, ext);
+            snprintf(rel, sizeof rel, "m60/%s/%c%s.%s", nn, kind, nn + 1, ext);
+        } else snprintf(from, sizeof from, "/map/m60/%s/%s%s", an, an, suf), snprintf(rel, sizeof rel, "m60/%s/%s%s", nn, nn, suf);
+        buf d = archive_read(bhd, bdt, from);
+        if (!d.p) continue;
+        if (bhf && !((k - 24) % 2) && !bhf_rename(d, an + 4, nn + 4)) return free(d.p), logf_("arena-world: %s: not the expected archive index", from), -1;
+        copied += arena_write(rel, d);
+        free(d.p);
+    }
+    return copied;
+}
+static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path) {
+    buf z = archive_read(bhd, bdt_path, "/map/mapstudio/m60_46_38_00.msb.dcx"), d = z.p ? dcx_read(game_dir, z) : z;
+    free(z.p);
+    msb_file M;
+    if (!d.p || !msb_parse(d, &M)) return free(d.p), logf_("arena-world: m60_46_38_00 not read"), 0;
+    for (int i = 0; i < M.nl; i++) M.l[i].n = 0;  // every list empty: no parts, no models, no events
+    buf empty = msb_write(&M), packed = dcx_write(empty);
+    int ok = packed.p != NULL, tiles = 0, files = 0, other = 0;
+    char nm[64], rel[128], an[64];
+    for (int t = 0; ok && t < 16 + 4 + 2; t++) {
+        int x, zz, v, lod;
+        if (t < 16) x = 42 + t / 4, zz = 36 + t % 4, v = 8, lod = 0;
+        else if (t < 20) x = 21 + (t - 16) / 2, zz = 18 + (t - 16) % 2, v = 8, lod = 1;
+        else x = 10 + t - 20, zz = 9, v = 6, lod = 2;
+        if (lod == 0 && x == ARENA_TILE_X && zz == ARENA_TILE_Z) continue;
+        snprintf(nm, sizeof nm, "m60_%02d_%02d_%d%d", x, zz, v, lod);
+        snprintf(rel, sizeof rel, "mapstudio/%s.msb.dcx", nm);
+        ok = arena_write(rel, packed);
+        int c = 0;
+        if (ok && lod != 1) {
+            if (lod) snprintf(an, sizeof an, "m60_%02d_09_02", x);
+            else snprintf(an, sizeof an, "m60_46_38_00");
+            c = arena_copy_folder(bhd, bdt_path, an, nm, lod == 0);
+            ok = c >= 0;
+        }
+        if (lod == 0) tiles++, files += c; else other++, files += c > 0 ? c : 0;
+    }
+    logf_("arena-world: %d tiles emptied (variant 8, the sea tile's folder files), %d lod-1 / lod-2 files emptied (8 / 6), %d folder files; "
+          "m60_%d_%d keeps its own%s", tiles, other, files, ARENA_TILE_X, ARENA_TILE_Z, ok ? "" : "; FAILED");
+    free(empty.p), free(packed.p), free(d.p);
+    return ok;
+}
 static int build_pair_halves(const char *game_dir) {
     char bhd_path[1100], bdt_path[1100];
     snprintf(bhd_path, sizeof bhd_path, "%s" SEP "data2.bhd", game_dir);
@@ -3555,6 +3680,7 @@ static int build_pair_halves(const char *game_dir) {
     rsa_use(DATA0_N, DATA0_E);
     if (!bhd.p || memcmp(bhd.p, "BHD5", 4)) return logf_("pair: data2 could not be read"), 0;
     int ok = build_woods_objects(game_dir, bhd, bdt_path);
+    if (ok && g_set[S_ARENA_WORLD]) ok = build_arena_world(game_dir, bhd, bdt_path);
     for (g_pair = 0; ok && g_pair < 4; g_pair++)
         for (int east = 0; ok && east < 2; east++)
             if (two_pair()->halves >> east & 1) ok = compose_one_half(game_dir, bhd, bdt_path, east);
@@ -4636,7 +4762,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];
