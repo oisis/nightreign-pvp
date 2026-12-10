@@ -879,6 +879,7 @@ static int df_extra_life(char *me, int use) {
 }
 static int g_df_ended;
 static char *g_df_inv_dead;  // the dead invader whose death restart is taken over
+static int arena_world_death(void);  // arena_world.h
 static void df_death_restart_hook(long long *ev, void *sm) {
     // An invader's death in our session (owner, 2026-11-21: its runes vanish, never a bloodstain): the restart is not run,
     // so neither its revive nor the bloodstain of its 0x1405c4360 state (0x1405c44b2 -> 0x140729920 -> 0x14072b070, packet
@@ -890,6 +891,10 @@ static void df_death_restart_hook(long long *ev, void *sm) {
             logf("day flow: the invader's death restart taken over (HP %d): no revive, no bloodstain", chr_hp(dead));
         g_df_inv_dead = dead;
         if (g_join == 4) join_over("invader died (the game's death restart)");
+        return;
+    }
+    if (g_arena_world && g_in_exped) {  // arena-world: deaths 1 and 2 the game's revive (no extra life), the 3rd the game over (arena_world.h)
+        if (arena_world_death()) ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
         return;
     }
     if (!df_on() || !g_in_exped) {
@@ -906,11 +911,6 @@ static void df_death_restart_hook(long long *ev, void *sm) {
          me ? *(unsigned *)(me + CHR_BLOCK_ID) : 0, have ? "" : "(none) ", p[0], p[1], p[2], me && speffect_on(me, 6999500), bf_flag(82100),
          me && speffect_on(me, 540155), me && speffect_on(me, 6999100), me && speffect_on(me, 8970061), bf_flag(7515), bf_flag(7510));
     if (hp > 0) {  // not a death: the game's own state, unchanged
-        ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
-        return;
-    }
-    if (g_arena_world) {  // arena-world: every death is the game's revive; no extra life spent, never the game over
-        logf("day flow: arena-world: the game's death restart revives (no extra life used, no game over)");
         ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
         return;
     }

@@ -1,8 +1,10 @@
 // arena-world (test, owner 2026-12-10): the Arena entry starts a solo expedition (fill_context_hook) in which every m60
-// field tile has the variant digit 8 (variant_hook; lod-1 quadrants 8, lod-2 halves 6): empty files; m60_43_39_80 holds
-// only the evergaol plate AEG001_169 (own collision) and its seal, at sea level (owner, arena3 run: "take a part of the
-// sea and add the prison plate"; build_arena_plate). No small base is ever placed (sb_insert_hook), the day flow and boss
-// flow are off and both clocks stand still.
+// field tile has the variant digit 8 (variant_hook; lod-1 quadrants 8, lod-2 halves 6): empty files; m60_42_39_80 holds
+// only the evergaol plate AEG001_169 (own collision) and its seal, both at scale 2 (46 m across), at sea level, at the
+// island's north-west corner (0.4.3-arena5: the global sea AEG097_000 has a hole under the island's inside, x 84..972,
+// z 568..1456 in its frame = tile 42_34's corner; the old spot on 43_39 was 2..40 m from its tip, the "fold" south of
+// the plate; here 223 m; build_arena_plate). No small base is ever placed (sb_insert_hook), the day flow and boss
+// flow are off and both clocks stand still. The map screen loads the launcher's sea-only pack (map_request_hook).
 // No spectral hawk: the start flight is the character's bird-move module (CS::CSChrBirdMoveModule, module bag slot 0x2e,
 // 0x140673220). Its update 0x14041c9d0 takes a route (+0x10) only while the character has a SpEffect of stateInfo 603
 // (0x140508e20(chr+0x190, 0x25b)) and drops it (+0x10 = -1) once he has none: SpEffectParam rows 99200 / 99202 / 99205 /
@@ -12,13 +14,16 @@
 // The player is put on the plate: positions go through the game's conversion 0x140631530 (the arena block's frame -> the
 // frame the getter 0x3d0fd0 / setter 0x1403daa70 use), held ARENA_HOLD_M above the plate until a ray down meets it,
 // then set 2 m above the hit. Off the plate (ARENA_KILL_M below its floor: nothing else to stand on) he is killed the way
-// a kill collision does it (aw_kill); every death is the game's own revive (df_death_restart_hook: no extra life used,
-// never the game over), and once he is alive again he is placed on the plate as at the start.
+// a kill collision does it (aw_kill). Three lives (owner, arena4 run): deaths 1 and 2 are the game's own revive
+// (df_death_restart_hook: no extra life used) and he is placed on the plate again; the 3rd ends the Arena the way the
+// hub Arena's duel ends, with its result banner (DEFEAT), and the expedition with the game's game over (arena_world_death).
 #define ARENA_HOLD_M 10.0f
 #define ARENA_KILL_M 3.0f
-static const float ARENA_PLATE[3] = {99.79f, 1.0f, 82.09f};  // point 604's x / z in m60_43_39, the launcher's ARENA_PLATE_Y
+#define ARENA_LIVES 3
+static const float ARENA_PLATE[3] = {-100.0f, 1.0f, 100.0f};  // the seal in m60_42_39: the launcher's ARENA_X / ARENA_PLATE_Y / ARENA_Z
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
+static int g_aw_deaths, g_aw_over;  // deaths this Arena; the 3rd one ended it (game over requested once)
 static unsigned aw_block(void) {  // the arena tile as the map laid it out (flag manager's tile list +0x118), else ARENA_BLOCK
     char *man = *(char **)(g_base + 0x3c115a8);
     for (char *e = man ? *(char **)(man + 0x118) : NULL; e && e < *(char **)(man + 0x120); e += 8)
@@ -108,6 +113,28 @@ static void aw_no_bird(char *me) {
         logf("arena-world: hawk SpEffect %u taken off (bird route %d, after: on %d)", BIRD[i], route, speffect_on(me, BIRD[i]));
     }
 }
+// From df_death_restart_hook, once per death (the game's death restart state; again each frame while it is not run):
+// 1 = run it (the game's revive, no extra life), 0 = the Arena is over (not run). The 3rd death: the hub Arena's duel
+// result banner DEFEAT (4010, arena_banner) and the game's game over (0x6af900, gm+0xaf2), the way the day flow ends a
+// lost expedition: MoveMapStep's ending, Result / EndFlow, back to the Roundtable Hold.
+static void arena_banner(int id, const char *what);
+static int arena_world_death(void) {
+    if (g_aw_over) return 0;
+    char *me = local_player();
+    int hp = me ? df_hp(me) : -1;
+    if (hp > 0) return 1;  // not a death: the game's own state, unchanged
+    if (++g_aw_deaths < ARENA_LIVES) {
+        logf("arena-world: death %d of %d (HP %d): the game's death restart revives (no extra life used, no game over)", g_aw_deaths, ARENA_LIVES, hp);
+        return 1;
+    }
+    g_aw_over = 1;
+    arena_banner(4010, "DEFEAT: the Arena is lost");
+    ((void (*)(void))(g_base + 0x6af900))();
+    char *gm = *(char **)(g_base + 0x3c13258);
+    logf("arena-world: death %d of %d: the Arena is over: the game's game over requested (gm+0xaf2 = %u): back to the Roundtable Hold",
+         g_aw_deaths, ARENA_LIVES, gm ? (unsigned char)gm[0xaf2] : 0);
+    return 0;
+}
 static void arena_world_frame(int in_exped) {
     static int was, revives;
     if (!in_exped) {
@@ -116,7 +143,8 @@ static void arena_world_frame(int in_exped) {
         return;
     }
     if (!g_arena_world) return;
-    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, logf("arena-world: in the Arena world (the plate at sea level only), arena block %08x", aw_block());
+    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, g_aw_deaths = g_aw_over = 0,
+              logf("arena-world: in the Arena world (the plate at sea level only, %d lives), arena block %08x", ARENA_LIVES, aw_block());
     aw_clock_hold();
     char *me = local_player();
     if (!me || IsBadReadPtr(me, 0x740)) return;
@@ -137,6 +165,7 @@ static void arena_world_frame(int in_exped) {
     if (!df_chr_pos(me, p)) return;
     int have = aw_local(p, l);
     if (g_aw_state == 4) {
+        if (g_aw_over) return;  // the 3rd death: no revive, the game over
         if (hp > 0)
             logf("arena-world: alive again (revive %d, %.1f s after the death): block %08x, arena-tile local %.1f %.1f %.1f, HP %d: back on the plate", ++revives,
                  (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0;

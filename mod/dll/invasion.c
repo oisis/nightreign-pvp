@@ -53,7 +53,7 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
 #define ARENA_ROW                 103       // "Arena": a 1v1 duel on the hub's Shore (arena.h)
-#define ARENA_BLOCK               0x3c2b2780u  // arena-world (test): m60_43_39_80, the evergaol of attach point 604 (arena_world.h)
+#define ARENA_BLOCK               0x3c2a2780u  // arena-world (test): m60_42_39_80, the plate and seal at the island's north-west corner (arena_world.h)
 
 static char log_path[MAX_PATH];
 static char *g_base;
@@ -967,6 +967,7 @@ static void hook_call(unsigned rva_site, unsigned rva_target, void *hook, const 
 // its first three instructions (mov [rsp+8],rbx / [rsp+0x10],rbp / [rsp+0x18],rsi, 15 bytes) and back. On a pair's map
 // it is 6 + pair: the launcher's pack of that pair (both regions; packs 01 / 02 belong to two pairs each).
 static volatile unsigned char g_pack_type = 0xff;
+#define ARENA_MAP_PACK 12  // arena-world: the launcher's sea-only pack (build_arena_map)
 static void map_pack_install(void) {
     static const unsigned char head[15] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
     unsigned char *f = (unsigned char *)g_base + 0xec2cc0, *stub = near_alloc(48);
@@ -3208,8 +3209,9 @@ static unsigned *map_request_hook(unsigned *out, unsigned *request) {
     if (req != 0xa000000) g_pair = !one && gm ? pattern_pair(*(unsigned *)(gm + 0xb4c)) : -1;
     g_two_active = gm && req != 0xa000000 && g_pair >= 0;
     if (req != 0xa000000) g_sb_pair = g_pair;  // kept over the hub request (it may come before the old world's teardown)
-    g_pack_type = g_two_active ? (unsigned char)(6 + g_pair) : 0xff;
+    g_pack_type = g_arena_world && req != 0xa000000 ? ARENA_MAP_PACK : g_two_active ? (unsigned char)(6 + g_pair) : 0xff;  // arena-world: sea only
     if (gm && req != 0xa000000) logf("map request: pattern %u: %s", *(unsigned *)(gm + 0xb4c), map_name(g_pair));
+    if (g_arena_world && req != 0xa000000) logf("arena-world: map screen pack M%02d (the sea only)", ARENA_MAP_PACK);
     if (one && gm && req != 0xa000000) {
         logf("one-region (test): map request: pattern %u, map type +b46 %d, region list left as the game's", *(unsigned *)(gm + 0xb4c), (int)(unsigned char)gm[0xb46]);
         return r;
@@ -7836,7 +7838,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
     g_arena_pending = arena && !g_arena_world;
-    if (g_arena_world) g_players_choice = 2, logf("arena-world (test): the Arena entry starts a solo expedition: only m60_43_39 (the evergaol of point 604)");
+    if (g_arena_world) g_players_choice = 2, logf("arena-world (test): the Arena entry starts a solo expedition: only the plate on m60_42_39");
     g_summon_stop = 0;
     g_request_tick = GetTickCount();
     // something else chosen: the party wait ends (a summon search also for Team: a new party of its own)

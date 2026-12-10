@@ -2636,6 +2636,64 @@ static void remove_two_region_map(void) {
     remove(path);
 }
 
+// arena-world: the map screen shows the sea only (0.4.3-arena5, owner: the map showed the expedition's world). Pack
+// M12 (ARENA_MAP_PACK, the DLL's map_request_hook picks it on an Arena expedition; not a game number, checked): the plain
+// map's (00), every tile (L0 6 x 6, L1 3 x 3) with the BC7 blocks of L0_05_00, a corner of plain sea, whose last three
+// block columns (the page's white edge, x 246..255) are taken from four columns to the left; each "_B1" overlay filled
+// with its own most common block (its empty part, alpha 0). Same sizes, so no table changes.
+#define ARENA_MAP_PACK 12
+static int block_cmp(const void *a, const void *b) { return memcmp(a, b, 16); }
+static int build_arena_map(const char *game_dir, buf bhd, const char *bdt) {
+    char path[1300];
+    snprintf(path, sizeof path, "/menu/71_maptile_m%02d.tpf.dcx", ARENA_MAP_PACK);
+    buf there = archive_read(bhd, bdt, path);
+    if (there.p) return free(there.p), logf_("arena-world: the game has its own map screen pack M%02d; the Arena's sea-only map not built", ARENA_MAP_PACK), 1;
+    buf dcx = archive_read(bhd, bdt, "/menu/71_maptile_m00.tpf.dcx"), tpf = dcx.p ? dcx_read(game_dir, dcx) : dcx;
+    free(dcx.p);
+    u8 name[64];
+    const char *sea_name = "MENU_MapTile_L0_05_00";
+    size_t nl = strlen(sea_name);
+    for (size_t i = 0; i < nl; i++) name[2 * i] = (u8)sea_name[i], name[2 * i + 1] = 0;
+    tpf_tex sea = tpf.p && tpf.n >= 0x10 && !memcmp(tpf.p, "TPF", 3) ? tpf_find(tpf, name, 2 * nl) : (tpf_tex){0};
+    if (!sea.dds || sea.size <= DDS_HEADER || memcmp(sea.dds + 84, "DX10", 4) || rd32(sea.dds + 128) != 98 || sea.size != DDS_HEADER + 256 * 256)
+        return free(tpf.p), logf_("arena-world: the game's map screen textures look different than expected; the Arena's map not built"), 0;
+    u8 *plain = xalloc(sea.size - DDS_HEADER), *sorted = xalloc(sea.size - DDS_HEADER);
+    memcpy(plain, sea.dds + DDS_HEADER, sea.size - DDS_HEADER);
+    for (int by = 0; by < 64; by++)
+        for (int bx = 61; bx < 64; bx++) memcpy(plain + (by * 64 + bx) * 16, plain + (by * 64 + bx - 4) * 16, 16);
+    int tiles = 0, overlays = 0;
+    for (u32 i = 0; i < rd32(tpf.p + 8) && 0x10 + (size_t)(i + 1) * 0x14 <= tpf.n; i++) {
+        const u8 *e = tpf.p + 0x10 + i * 0x14;
+        u32 off = rd32(e), size = rd32(e + 4), nm = rd32(e + 0x0C);
+        size_t len = 0;
+        while ((u64)nm + len + 1 < tpf.n && (tpf.p[nm + len] || tpf.p[nm + len + 1])) len += 2;
+        u8 *t = tpf.p + off;
+        if ((u64)off + size > tpf.n || size != sea.size || memcmp(t, sea.dds, DDS_HEADER)) continue;
+        static const u8 B1[6] = {'_', 0, 'B', 0, '1', 0};
+        if (len >= 6 && !memcmp(tpf.p + nm + len - 6, B1, 6)) {  // "_B1": its most common block everywhere
+            u32 n = (size - DDS_HEADER) / 16, best = 0, run = 0;
+            memcpy(sorted, t + DDS_HEADER, size - DDS_HEADER);
+            qsort(sorted, n, 16, block_cmp);
+            const u8 *mode = sorted;
+            for (u32 k = 0; k < n; k++) {
+                run = k && !memcmp(sorted + 16 * k, sorted + 16 * (k - 1), 16) ? run + 1 : 1;
+                if (run > best) best = run, mode = sorted + 16 * k;
+            }
+            u8 m[16];
+            memcpy(m, mode, 16);
+            for (u32 k = 0; k < n; k++) memcpy(t + DDS_HEADER + 16 * k, m, 16);
+            overlays++;
+        } else
+            memcpy(t + DDS_HEADER, plain, size - DDS_HEADER), tiles++;
+    }
+    buf out = dcx_write(tpf);
+    snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "menu" SEP "71_maptile_m%02d.tpf.dcx", g_app, ARENA_MAP_PACK);
+    int ok = out.p && write_file(path, out.p, out.n);
+    logf_("arena-world: map screen pack M%02d: %d tiles of plain sea, %d overlays emptied%s", ARENA_MAP_PACK, tiles, overlays, ok ? "" : "; FAILED");
+    free(out.p), free(plain), free(sorted), free(tpf.p);
+    return ok;
+}
+
 static int place_icons(buf *bundle, buf tpf, const char *atlas_name, char quality) {
     char key[64], path[1300];
     snprintf(key, sizeof key, "%s.layout", atlas_name);
@@ -3167,8 +3225,8 @@ static buf entry_unprefixed(buf e, u64 hdr) {
 }
 // Which of H's parts / events go into a tile file and where: the position turned by rot_y degrees about Y (x' = x cos +
 // z sin, z' = -x sin + z cos, as an attach point turns its small map: analysis 17 12.1), then moved by d; the part's own
-// Y rotation +rot_y. no_entity: the copies get entity id 0.
-typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y; } msb_pick;
+// Y rotation +rot_y. no_entity: the copies get entity id 0. scale > 0: the part's scale (x, y, z) set to it.
+typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y, scale; } msb_pick;
 // Tile file dt + the parts and events of H that k picks. Models: by name, new ones copied from H after the last of their
 // type; parts after the last of their type (assets are last), own index fields; events after the last of their type,
 // their part index remapped, event number +8 past the tile's highest.
@@ -3214,6 +3272,7 @@ static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *mov
             wr_f32(e.p + 0x20, px * c + pz * sn), wr_f32(e.p + 0x28, -px * sn + pz * c), wr_f32(e.p + 0x30, rd_f32(e.p + 0x30) + k->rot_y);
         }
         for (int c = 0; c < 3; c++) wr_f32(e.p + 0x20 + 4 * c, rd_f32(e.p + 0x20 + 4 * c) + k->d[c]);
+        for (int c = 0; k->scale > 0 && c < 3; c++) wr_f32(e.p + 0x38 + 4 * c, k->scale);
         u64 eo = k->no_entity && e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
         if (eo && eo + 4 <= e.n) wr32(e.p + eo, 0);
         wr32(e.p + 0x14, (u32)mi), wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
@@ -3278,7 +3337,7 @@ static int woods_event_on(buf e, const void *c) {
 }
 static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
     woods_tile t = {x, z, v};
-    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0};
+    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0, 0};
     return msb_with_parts(dt, H, &k, moved_parts, moved_events);
 }
 // A (first variant, kept outside B's tiles) + B (on B's tiles) -> composed MSB; names_b gets the map-piece model names
@@ -3577,10 +3636,18 @@ static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_pa
 // those digits (tile files 0..5, quadrants 0..5, halves 0..5 + the pairs' 7 / 9). Here their files: empty MSBs, and for
 // each tile the folder files of the sea tile m60_46_38_00 (no part uses them: the files a real tile variant has, h / l /
 // f collision archives with their entry names moved to the new tile, the rest bytes as in the archive, as the composed
-// halves' pieces and lighting are), for each half its own lighting. The evergaol tile's _80 also has the plate
+// halves' pieces and lighting are), for each half its own lighting. The arena tile's _80 also has the plate
 // (build_arena_plate).
-#define ARENA_TILE_X 43  // attach point 604: plate AEG001_169 at 99.79 101.23 82.09 in m60_43_39_00 (and _50), no enemy within 60 m
+// Where (0.4.3-arena5, owner: "a strange fold or end of the water south of the plate"): the global sea AEG097_000
+// (m60_00_00_99, part at 0 0 0) is one flat mesh at y 0 with a hole under the island's inside: x 84..972, z 568..1456 in
+// its frame, whose origin is tile 42_34's south-west corner (tile centres at 128 + 256 k; the hole fits only tiles 42..45
+// x 36..39, and its lakes match the tiles: AEG097_013 at y 100.98 covers 43_39 x 54..128, where the evergaol plate lies
+// at y 101.08). The evergaol spot on 43_39 (99.8, 82.1) is 2..40 m north of the hole's tip. The island's north-west
+// corner, 42_39 at -100 / 100, is the farthest point of the 16 tiles from it: 223 m (LOD0 and LOD1 meshes).
+#define ARENA_TILE_X 42
 #define ARENA_TILE_Z 39
+#define ARENA_X -100.0f  // the seal; the plate 0.02 / -0.08 off it, as at point 604
+#define ARENA_Z 100.0f
 static u32 bhf_path_hash(const u8 *w, u64 n) {  // the archive's name hash over a UTF-16 name: "/" first, "\" as "/", lower case
     u32 h = 0;
     if (n && w[0] != '/' && w[0] != '\\') h = '/';
@@ -3666,11 +3733,18 @@ static int arena_copy_folder(buf bhd, const char *bdt, const char *an, const cha
     return copied;
 }
 // The arena (owner, 0.4.3-arena3 run: "the whole tile is too big ... take a part of the sea and add the prison plate"):
-// m60_43_39_80 is an empty tile like the others plus two assets, both with entity id 0: the evergaol plate AEG001_169 of
+// m60_42_39_80 is an empty tile like the others plus two assets, both with entity id 0: the evergaol plate AEG001_169 of
 // m60_43_39_00 (its own collision; the tile's only one) and the seal AEG099_170 of the evergaol's small map m46_70 at
-// point 604 (turned -82.82), at the point's x / z and ARENA_PLATE_Y: the sea is the global AEG097_000 at y 0 (analysis
+// point 604 (turned -82.82), at ARENA_X / ARENA_Z and ARENA_PLATE_Y: the sea is the global AEG097_000 at y 0 (analysis
 // 17 2.5 / 10.1), tile y is world y. No terrain, no collision part, nothing else.
-#define ARENA_PLATE_Y 1.0f  // the plate's middle (its floor; the rim 1.5 m higher); arena_world.h ARENA_PLATE
+// Size (0.4.3-arena5, owner: "too small"): both at scale ARENA_SCALE. The plate is a bowl (y 0 in the middle, 0.3 at
+// 5 m, 0.84 at 8 m, 1.4 at the rim, 23.2 m across, outer wall down to 0.37; no floor under it): x2 = 46.4 m, the same
+// slopes, y < 0.3 within 9 m, the rim 2.8 m. Not 2 x 2 plates (each rim stands up to 1.2 m inside its neighbour's bowl:
+// ridges across the floor) and not a ground piece under it (AEG584_410 / 413 / 450, 58.8 m, flat to 0.3 m over 30 m,
+// collision _l: its top hides the plate's middle, or the plate stands 1.4 m out of it). The game scales assets with
+// collision (_l): AEG574_234 x5.07 and AEG574_230 x2.83 in the hub, AEG574_233 at 2.32 / 4.79 / 2.32, AEG370_151 x3.
+#define ARENA_PLATE_Y 1.0f  // the plate's middle (its floor; the rim 1.4 x ARENA_SCALE higher); arena_world.h ARENA_PLATE
+#define ARENA_SCALE 2.0f
 static int aw_named(buf e, const void *c) {
     char nm[64];
     msb_name(e, nm, sizeof nm);
@@ -3689,13 +3763,13 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
     buf td = aw_read_msb(game_dir, bhd, bdt_path, "m60_43_39_00", &T), sd = aw_read_msb(game_dir, bhd, bdt_path, "m46_70_00_00", &S);
     buf a = {0}, b = {0};
     int plate = 0, seal = 0, ev = 0;
-    msb_pick pp = {aw_named, NULL, "AEG001_169_", {0.0f, ARENA_PLATE_Y - 101.08f, 0.0f}, 1, 0.0f};  // the part at 99.81 101.08 82.01
-    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {99.79f, ARENA_PLATE_Y, 82.09f}, 1, -82.82f};
+    msb_pick pp = {aw_named, NULL, "AEG001_169_", {ARENA_X - 99.79f, ARENA_PLATE_Y - 101.08f, ARENA_Z - 82.09f}, 1, 0.0f, ARENA_SCALE};  // at 99.81 101.08 82.01
+    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {ARENA_X, ARENA_PLATE_Y, ARENA_Z}, 1, -82.82f, ARENA_SCALE};  // at 0 0 0
     if (td.p && sd.p) a = msb_with_parts(empty, &T, &pp, &plate, &ev);
     if (a.p && plate == 1) b = msb_with_parts(a, &S, &ps, &seal, &ev);
     if (b.p && seal != 1) free(b.p), b.p = NULL;
-    logf_("arena-world: m60_43_39_80: the plate AEG001_169 (%d) and the seal AEG099_170 (%d) at 99.79 %.1f 82.09, nothing else%s", plate, seal,
-          ARENA_PLATE_Y, b.p ? "" : "; FAILED");
+    logf_("arena-world: m60_%d_%d_80: the plate AEG001_169 (%d) and the seal AEG099_170 (%d) at %.1f %.1f %.1f, scale %.1f, nothing else%s", ARENA_TILE_X,
+          ARENA_TILE_Z, plate, seal, ARENA_X, ARENA_PLATE_Y, ARENA_Z, ARENA_SCALE, b.p ? "" : "; FAILED");
     free(a.p), free(td.p), free(sd.p);
     return b;
 }
@@ -4546,9 +4620,9 @@ int core_build(const char *game_dir) {
         char dir[1300];
         snprintf(dir, sizeof dir, "%s" SEP "work" SEP "build" SEP "map", g_app);
         remove_tree(dir);
-        for (int k = 1; k <= 9; k++) {
+        for (int k = 1; k <= 12; k++) {  // ours: 1..9, ARENA_MAP_PACK
             snprintf(dir, sizeof dir, "%s" SEP "work" SEP "build" SEP "menu" SEP "71_maptile_m%02d.tpf.dcx", g_app, k);
-            remove(dir);
+            if (k <= 9 || k == ARENA_MAP_PACK) remove(dir);
         }
     }
     buf bhd = rsa_decrypt(enc);
@@ -4566,6 +4640,7 @@ int core_build(const char *game_dir) {
     ok = ok && build_icons(game_dir, bhd, bdt_path, 'h') && build_icons(game_dir, bhd, bdt_path, 'l');
     if (ok && one_region()) remove_two_region_map(), logf_("one-region (test): region %d only, no two-region map", one_region());
     else if (ok) ok = build_two_region_map(game_dir, bhd, bdt_path);
+    if (ok && g_set[S_ARENA_WORLD]) ok = build_arena_map(game_dir, bhd, bdt_path);
     if (ok && build_boss_deaths(game_dir, bhd, bdt_path) < BOSS_DEATHS_MIN)
         ok = 0, logf_("The game's event scripts look different than expected (too few boss deaths). The game may have been updated; the mod needs an update too.");
     if (ok && !build_camp_scripts(game_dir, bhd, bdt_path))
