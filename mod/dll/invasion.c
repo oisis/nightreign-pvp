@@ -6599,6 +6599,15 @@ static void night_hide_frame(int in_world) {
     static DWORD next;
     if ((int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 500;
+    if (in_world) {  // the night-boss chain (90055000 / 90055001 / 90065900): which step a late or missing boss stops at
+        static const unsigned F[] = {7501, 7504, 7502, 7505, 7506, 7509, 7507, 7515, 9015, 9019};
+        static unsigned last = ~0u;
+        unsigned m = 0;
+        char t[160] = "";
+        for (unsigned i = 0; i < sizeof F / sizeof *F; i++) m |= (unsigned)bf_flag(F[i]) << i;
+        for (unsigned i = 0; m != last && i < sizeof F / sizeof *F; i++) snprintf(t + strlen(t), sizeof t - strlen(t), " %u=%u", F[i], m >> i & 1);
+        if (m != last) last = m, logf("night chain: flags%s", t);
+    }
     int f9019 = in_world && bf_flag(9019), on = f9019 || (in_world && df_night_window());
     if (on) {
         int now = 0;
