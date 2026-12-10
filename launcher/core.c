@@ -3225,8 +3225,8 @@ static buf entry_unprefixed(buf e, u64 hdr) {
 }
 // Which of H's parts / events go into a tile file and where: the position turned by rot_y degrees about Y (x' = x cos +
 // z sin, z' = -x sin + z cos, as an attach point turns its small map: analysis 17 12.1), then moved by d; the part's own
-// Y rotation +rot_y. no_entity: the copies get entity id 0. scale > 0: the part's scale (x, y, z) set to it.
-typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y, scale; } msb_pick;
+// Y rotation +rot_y. no_entity: the copies get entity id 0.
+typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y; } msb_pick;
 // Tile file dt + the parts and events of H that k picks. Models: by name, new ones copied from H after the last of their
 // type; parts after the last of their type (assets are last), own index fields; events after the last of their type,
 // their part index remapped, event number +8 past the tile's highest.
@@ -3272,7 +3272,6 @@ static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *mov
             wr_f32(e.p + 0x20, px * c + pz * sn), wr_f32(e.p + 0x28, -px * sn + pz * c), wr_f32(e.p + 0x30, rd_f32(e.p + 0x30) + k->rot_y);
         }
         for (int c = 0; c < 3; c++) wr_f32(e.p + 0x20 + 4 * c, rd_f32(e.p + 0x20 + 4 * c) + k->d[c]);
-        for (int c = 0; k->scale > 0 && c < 3; c++) wr_f32(e.p + 0x38 + 4 * c, k->scale);
         u64 eo = k->no_entity && e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
         if (eo && eo + 4 <= e.n) wr32(e.p + eo, 0);
         wr32(e.p + 0x14, (u32)mi), wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
@@ -3337,7 +3336,7 @@ static int woods_event_on(buf e, const void *c) {
 }
 static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
     woods_tile t = {x, z, v};
-    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0, 0};
+    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0};
     return msb_with_parts(dt, H, &k, moved_parts, moved_events);
 }
 // A (first variant, kept outside B's tiles) + B (on B's tiles) -> composed MSB; names_b gets the map-piece model names
@@ -3643,11 +3642,12 @@ static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_pa
 // its frame, whose origin is tile 42_34's south-west corner (tile centres at 128 + 256 k; the hole fits only tiles 42..45
 // x 36..39, and its lakes match the tiles: AEG097_013 at y 100.98 covers 43_39 x 54..128, where the evergaol plate lies
 // at y 101.08). The evergaol spot on 43_39 (99.8, 82.1) is 2..40 m north of the hole's tip. The island's north-west
-// corner, 42_39 at -100 / 100, is the farthest point of the 16 tiles from it: 223 m (LOD0 and LOD1 meshes).
+// corner, 42_39 at -100 / 100, is the farthest point of the 16 tiles from it: 223 m (LOD0 and LOD1 meshes); the arena
+// sits at -98 / 98 so that its 58.8 m ground stays inside the tile (about 220 m).
 #define ARENA_TILE_X 42
 #define ARENA_TILE_Z 39
-#define ARENA_X -100.0f  // the seal; the plate 0.02 / -0.08 off it, as at point 604
-#define ARENA_Z 100.0f
+#define ARENA_X -98.0f  // the middle: the ground's origin and the seal; the plate 0.02 / -0.08 off it, as at point 604
+#define ARENA_Z 98.0f
 static u32 bhf_path_hash(const u8 *w, u64 n) {  // the archive's name hash over a UTF-16 name: "/" first, "\" as "/", lower case
     u32 h = 0;
     if (n && w[0] != '/' && w[0] != '\\') h = '/';
@@ -3733,18 +3733,19 @@ static int arena_copy_folder(buf bhd, const char *bdt, const char *an, const cha
     return copied;
 }
 // The arena (owner, 0.4.3-arena3 run: "the whole tile is too big ... take a part of the sea and add the prison plate"):
-// m60_42_39_80 is an empty tile like the others plus two assets, both with entity id 0: the evergaol plate AEG001_169 of
-// m60_43_39_00 (its own collision; the tile's only one) and the seal AEG099_170 of the evergaol's small map m46_70 at
-// point 604 (turned -82.82), at ARENA_X / ARENA_Z and ARENA_PLATE_Y: the sea is the global AEG097_000 at y 0 (analysis
+// m60_42_39_80 is an empty tile like the others plus three assets, all with entity id 0: the ground (below), the evergaol
+// plate AEG001_169 of m60_43_39_00 and the seal AEG099_170 of the evergaol's small map m46_70 at
+// point 604 (turned -82.82), at ARENA_X / ARENA_Z, and the ground under them: the sea is the global AEG097_000 at y 0 (analysis
 // 17 2.5 / 10.1), tile y is world y. No terrain, no collision part, nothing else.
-// Size (0.4.3-arena5, owner: "too small"): both at scale ARENA_SCALE. The plate is a bowl (y 0 in the middle, 0.3 at
-// 5 m, 0.84 at 8 m, 1.4 at the rim, 23.2 m across, outer wall down to 0.37; no floor under it): x2 = 46.4 m, the same
-// slopes, y < 0.3 within 9 m, the rim 2.8 m. Not 2 x 2 plates (each rim stands up to 1.2 m inside its neighbour's bowl:
-// ridges across the floor) and not a ground piece under it (AEG584_410 / 413 / 450, 58.8 m, flat to 0.3 m over 30 m,
-// collision _l: its top hides the plate's middle, or the plate stands 1.4 m out of it). The game scales assets with
-// collision (_l): AEG574_234 x5.07 and AEG574_230 x2.83 in the hub, AEG574_233 at 2.32 / 4.79 / 2.32, AEG370_151 x3.
-#define ARENA_PLATE_Y 1.0f  // the plate's middle (its floor; the rim 1.4 x ARENA_SCALE higher); arena_world.h ARENA_PLATE
-#define ARENA_SCALE 2.0f
+// The floor (0.4.3-arena6; arena5's plate at scale 2 grew only its model: the player fell through ~14 m out, where the
+// plate's own collision ends, AABB +-11.72 in AEG001_169_L.hkx): the ground AEG584_410 of the small map m41_00 at its
+// origin, 58.8 m, top 1.97 flat within 10 m of the middle (1.95 at 11 m), a flat 28 m band to the north edge, sloping to
+// the sea on the other sides (0 at about 24 m, -1.55 at the edge). Its own collision AEG584_410_L.hkx has the AABB
+// x -28.9..30.0, y -1.6..2.0, z -29.0..29.0, the model's; it is m41's only floor (m41's map collision h410000 is a
+// 1 m box). The plate at scale 1 is sunk ARENA_SINK m into it: only its rim shows, a stone ring at 10..11.6 m at most
+// 0.34 m above the grass (the grass hides the bowl); the seal lies on the grass. Kill: arena_world.h, 5 m under the floor.
+#define ARENA_FLOOR_Y 1.97f  // the ground's top (it lies at y 0, as in m41); arena_world.h ARENA_PLATE
+#define ARENA_SINK 1.2f      // the plate's middle under the floor: its rim (1.2..1.54) shows 0..0.34 m
 static int aw_named(buf e, const void *c) {
     char nm[64];
     msb_name(e, nm, sizeof nm);
@@ -3759,19 +3760,22 @@ static buf aw_read_msb(const char *game_dir, buf bhd, const char *bdt_path, cons
     return d;
 }
 static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path, buf empty) {
-    msb_file T, S;
-    buf td = aw_read_msb(game_dir, bhd, bdt_path, "m60_43_39_00", &T), sd = aw_read_msb(game_dir, bhd, bdt_path, "m46_70_00_00", &S);
-    buf a = {0}, b = {0};
-    int plate = 0, seal = 0, ev = 0;
-    msb_pick pp = {aw_named, NULL, "AEG001_169_", {ARENA_X - 99.79f, ARENA_PLATE_Y - 101.08f, ARENA_Z - 82.09f}, 1, 0.0f, ARENA_SCALE};  // at 99.81 101.08 82.01
-    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {ARENA_X, ARENA_PLATE_Y, ARENA_Z}, 1, -82.82f, ARENA_SCALE};  // at 0 0 0
-    if (td.p && sd.p) a = msb_with_parts(empty, &T, &pp, &plate, &ev);
-    if (a.p && plate == 1) b = msb_with_parts(a, &S, &ps, &seal, &ev);
-    if (b.p && seal != 1) free(b.p), b.p = NULL;
-    logf_("arena-world: m60_%d_%d_80: the plate AEG001_169 (%d) and the seal AEG099_170 (%d) at %.1f %.1f %.1f, scale %.1f, nothing else%s", ARENA_TILE_X,
-          ARENA_TILE_Z, plate, seal, ARENA_X, ARENA_PLATE_Y, ARENA_Z, ARENA_SCALE, b.p ? "" : "; FAILED");
-    free(a.p), free(td.p), free(sd.p);
-    return b;
+    msb_file T, S, G;
+    buf td = aw_read_msb(game_dir, bhd, bdt_path, "m60_43_39_00", &T), sd = aw_read_msb(game_dir, bhd, bdt_path, "m46_70_00_00", &S),
+        gd = aw_read_msb(game_dir, bhd, bdt_path, "m41_00_00_00", &G);
+    buf a = {0}, b = {0}, c = {0};
+    int ground = 0, plate = 0, seal = 0, ev = 0;
+    msb_pick pg = {aw_named, NULL, "AEG584_410_", {ARENA_X, 0.0f, ARENA_Z}, 1, 0.0f};  // at 0 0 0
+    msb_pick pp = {aw_named, NULL, "AEG001_169_", {ARENA_X - 99.79f, ARENA_FLOOR_Y - ARENA_SINK - 101.08f, ARENA_Z - 82.09f}, 1, 0.0f};  // at 99.81 101.08 82.01
+    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {ARENA_X, ARENA_FLOOR_Y + 0.03f, ARENA_Z}, 1, -82.82f};  // at 0 0 0
+    if (td.p && sd.p && gd.p) a = msb_with_parts(empty, &G, &pg, &ground, &ev);
+    if (a.p && ground == 1) b = msb_with_parts(a, &T, &pp, &plate, &ev);
+    if (b.p && plate == 1) c = msb_with_parts(b, &S, &ps, &seal, &ev);
+    if (c.p && seal != 1) free(c.p), c.p = NULL;
+    logf_("arena-world: m60_%d_%d_80: the ground AEG584_410 (%d, top %.2f), the plate AEG001_169 (%d, sunk %.1f m) and the seal AEG099_170 (%d) "
+          "at %.1f / %.1f, nothing else%s", ARENA_TILE_X, ARENA_TILE_Z, ground, ARENA_FLOOR_Y, plate, ARENA_SINK, seal, ARENA_X, ARENA_Z, c.p ? "" : "; FAILED");
+    free(a.p), free(b.p), free(td.p), free(sd.p), free(gd.p);
+    return c;
 }
 static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path) {
     buf z = archive_read(bhd, bdt_path, "/map/mapstudio/m60_46_38_00.msb.dcx"), d = z.p ? dcx_read(game_dir, z) : z;

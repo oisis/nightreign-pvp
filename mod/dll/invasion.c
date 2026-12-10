@@ -3179,6 +3179,11 @@ static void hud_circle_notice_hook(void *hud, unsigned long long phase) {
 #define RVA_PIN_ROW_SHOWN 0x6af290
 static unsigned long long pin_row_shown_hook(unsigned long long type, unsigned *id) {
     unsigned v = *id, area = v >> 24, x = (v >> 16) & 0xff, z = (v >> 8) & 0xff;
+    if (g_arena_world) {  // arena-world: no map point pins (map screen and compass)
+        static int told;
+        if (!told) told = 1, logf("arena-world: map point pins left out (first row %08x)", v);
+        return 0;
+    }
     if (g_two_active && area >= 0x3c && area <= 0x58 && (v & 0xf) == 0 && two_on_tile(&TWO_ADDED, x, z)) {
         norain_first(12, "map pins: an added-region tile's row decided by that region's rule");
         return (int)((v >> 4) & 0xf) == TWO_ADDED.variant;

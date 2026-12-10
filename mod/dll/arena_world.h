@@ -1,10 +1,11 @@
 // arena-world (test, owner 2026-12-10): the Arena entry starts a solo expedition (fill_context_hook) in which every m60
 // field tile has the variant digit 8 (variant_hook; lod-1 quadrants 8, lod-2 halves 6): empty files; m60_42_39_80 holds
-// only the evergaol plate AEG001_169 (own collision) and its seal, both at scale 2 (46 m across), at sea level, at the
-// island's north-west corner (0.4.3-arena5: the global sea AEG097_000 has a hole under the island's inside, x 84..972,
+// only a 58.8 m ground (AEG584_410, own collision, top 1.97) with the evergaol plate's rim and its seal in the middle,
+// on the sea, at the island's north-west corner (0.4.3-arena5: the global sea AEG097_000 has a hole under the island's inside, x 84..972,
 // z 568..1456 in its frame = tile 42_34's corner; the old spot on 43_39 was 2..40 m from its tip, the "fold" south of
 // the plate; here 223 m; build_arena_plate). No small base is ever placed (sb_insert_hook), the day flow and boss
-// flow are off and both clocks stand still. The map screen loads the launcher's sea-only pack (map_request_hook).
+// flow are off and both clocks stand still. The map screen loads the launcher's sea-only pack (map_request_hook) and no
+// map point gets a pin, on the map or the compass (pin_row_shown_hook).
 // No spectral hawk: the start flight is the character's bird-move module (CS::CSChrBirdMoveModule, module bag slot 0x2e,
 // 0x140673220). Its update 0x14041c9d0 takes a route (+0x10) only while the character has a SpEffect of stateInfo 603
 // (0x140508e20(chr+0x190, 0x25b)) and drops it (+0x10 = -1) once he has none: SpEffectParam rows 99200 / 99202 / 99205 /
@@ -18,9 +19,9 @@
 // (df_death_restart_hook: no extra life used) and he is placed on the plate again; the 3rd ends the Arena the way the
 // hub Arena's duel ends, with its result banner (DEFEAT), and the expedition with the game's game over (arena_world_death).
 #define ARENA_HOLD_M 10.0f
-#define ARENA_KILL_M 3.0f
+#define ARENA_KILL_M 5.0f  // the ground's lowest collision is 3.6 m under its top (-1.6 at its edge, under water)
 #define ARENA_LIVES 3
-static const float ARENA_PLATE[3] = {-100.0f, 1.0f, 100.0f};  // the seal in m60_42_39: the launcher's ARENA_X / ARENA_PLATE_Y / ARENA_Z
+static const float ARENA_PLATE[3] = {-98.0f, 1.97f, 98.0f};  // the middle in m60_42_39, on the ground: the launcher's ARENA_X / ARENA_FLOOR_Y / ARENA_Z
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static int g_aw_deaths, g_aw_over;  // deaths this Arena; the 3rd one ended it (game over requested once)
@@ -193,6 +194,18 @@ static void arena_world_frame(int in_exped) {
         if (hy > ARENA_PLATE[1] - 1 && hy < ARENA_PLATE[1] + 3) {
             float on[3] = {ARENA_PLATE[0], hy + 2, ARENA_PLATE[2]};
             if (aw_put(me, on, "on the plate")) g_aw_state = 2, g_aw_since = GetTickCount();
+            static const float R[4] = {5, 10, 15, 20}, D[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // the collision's reach
+            char line[400];
+            size_t n = 0;
+            for (int i = 0; i < 4; i++)
+                for (int d = 0; d < 4; d++) {
+                    float at[3] = {ARENA_PLATE[0] + D[d][0] * R[i], ARENA_PLATE[1] + ARENA_HOLD_M, ARENA_PLATE[2] + D[d][1] * R[i]}, f[3], hl[3];
+                    int g = aw_world(at, f) ? aw_ray(f, down, hit, &id) : -2;
+                    if (n + 24 < sizeof line)
+                        n += g == 1 && aw_local(hit, hl) ? snprintf(line + n, sizeof line - n, " %c%.0f %.2f", "NESW"[d], R[i], hl[1])
+                                                         : snprintf(line + n, sizeof line - n, " %c%.0f NONE", "NESW"[d], R[i]);
+                }
+            logf("arena-world: ground under the arena, ray down at 5 / 10 / 15 / 20 m (N E S W), arena-tile y:%s", line);
             return;
         }
         float w[3];
