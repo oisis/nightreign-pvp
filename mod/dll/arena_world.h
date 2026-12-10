@@ -1,21 +1,24 @@
 // arena-world (test, owner 2026-12-10): the Arena entry starts a solo expedition (fill_context_hook) in which every m60
-// field tile has the variant digit 8 (variant_hook; lod-1 quadrants 8, lod-2 halves 6): empty files, except the
-// evergaol tile m60_43_39_80, the launcher's strip of its _00 (terrain, collisions, plate, seal, the big-base holes'
-// filler ground; build_arena_tile). No small base is ever placed (their keys keep the tiles' variant, no lod-2 tile of
-// that variant is loaded; sb_insert_hook leaves them so), the day flow and boss flow are off and both clocks stand still.
-// The player is put on the evergaol plate: positions go through the game's conversion 0x140631530 (the arena block's
-// frame -> the frame the getter 0x3d0fd0 / setter 0x1403daa70 use; 0.4.3-arena1: block-local numbers in the setter put
-// him at the wrong place), held ARENA_HOLD_M above the plate until a ray down meets it, then set 2 m above the hit.
-// Off the tile (ARENA_KILL_M below the plate: the tile's lowest ground is 100.8, the plate 101.2; arena2 run: 10 s of
-// falling to -476 before the void killed him) his HP is set to 0. Every death: the respawn point the game takes for the
-// revive (RespawnEnter, 0x140c3f326, sah_respawn_point) is set to the plate, and once he is alive again he is placed on
-// the plate as at the start (arena2 run: the revive put him on an empty tile). Logged: block, position, ground, loaded
-// field tiles, the kill and the revive.
-#define ARENA_HOLD_M 30.0f
-#define ARENA_KILL_M 16.0f
-static const float ARENA_PLATE[3] = {99.79f, 101.23f, 82.09f};  // attach point 604 = AEG001_169's place in m60_43_39
+// field tile has the variant digit 8 (variant_hook; lod-1 quadrants 8, lod-2 halves 6): empty files; m60_43_39_80 holds
+// only the evergaol plate AEG001_169 (own collision) and its seal, at sea level (owner, arena3 run: "take a part of the
+// sea and add the prison plate"; build_arena_plate). No small base is ever placed (sb_insert_hook), the day flow and boss
+// flow are off and both clocks stand still.
+// No spectral hawk: the start flight is the character's bird-move module (CS::CSChrBirdMoveModule, module bag slot 0x2e,
+// 0x140673220). Its update 0x14041c9d0 takes a route (+0x10) only while the character has a SpEffect of stateInfo 603
+// (0x140508e20(chr+0x190, 0x25b)) and drops it (+0x10 = -1) once he has none: SpEffectParam rows 99200 / 99202 / 99205 /
+// 99210 / 99211; common.emevd 1111 gives 99202 at the start (game mode 2), 1160 shows "jump off" while 99200 is on, and
+// 102610 is the ride marker (no-sprint notes). Those are taken off every frame (0x3cdd40). The intro cutscene is skipped
+// in step_hook (StartCutscene -> MoveMapStart).
+// The player is put on the plate: positions go through the game's conversion 0x140631530 (the arena block's frame -> the
+// frame the getter 0x3d0fd0 / setter 0x1403daa70 use), held ARENA_HOLD_M above the plate until a ray down meets it,
+// then set 2 m above the hit. Off the plate (ARENA_KILL_M below its floor: nothing else to stand on) he is killed the way
+// a kill collision does it (aw_kill); every death is the game's own revive (df_death_restart_hook: no extra life used,
+// never the game over), and once he is alive again he is placed on the plate as at the start.
+#define ARENA_HOLD_M 10.0f
+#define ARENA_KILL_M 3.0f
+static const float ARENA_PLATE[3] = {99.79f, 1.0f, 82.09f};  // point 604's x / z in m60_43_39, the launcher's ARENA_PLATE_Y
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
-static DWORD g_aw_next, g_aw_since;
+static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static unsigned aw_block(void) {  // the arena tile as the map laid it out (flag manager's tile list +0x118), else ARENA_BLOCK
     char *man = *(char **)(g_base + 0x3c115a8);
     for (char *e = man ? *(char **)(man + 0x118) : NULL; e && e < *(char **)(man + 0x120); e += 8)
@@ -60,20 +63,6 @@ static int aw_put(char *me, const float local[3], const char *why) {
     logf("arena-world: %s: set to %08x %.1f %.1f %.1f (= %.1f %.1f %.1f in the getter's frame)", why, aw_block(), local[0], local[1], local[2], pos[0], pos[1], pos[2]);
     return 1;
 }
-// RespawnEnter's respawn point (sah_respawn_point, after the game's 0x140ba2b80): the plate, as summon-at-host writes it.
-static void aw_respawn_point(char *rp) {
-    float on[3] = {ARENA_PLATE[0], ARENA_PLATE[1] + 2, ARENA_PLATE[2]};
-    _Alignas(16) float pos[4];
-    logf("arena-world: respawn point: the game's: valid %u block %08x pos %.1f %.1f %.1f", (unsigned char)rp[0x40], *(unsigned *)(rp + 0x18),
-         *(float *)(rp + 0x20), *(float *)(rp + 0x24), *(float *)(rp + 0x28));
-    if (!aw_world(on, pos)) return (void)logf("arena-world: respawn point: block %08x not known: left (the plate placement follows the revive)", aw_block());
-    pos[3] = 1.0f;
-    *(unsigned *)(rp + 0x18) = aw_block();
-    memcpy(rp + 0x20, pos, 16);
-    memcpy(rp + 0x30, g_base + 0x46a9490, 16);
-    rp[0x40] = 1;
-    logf("arena-world: respawn point: set to the plate, block %08x %.1f %.1f %.1f", aw_block(), pos[0], pos[1], pos[2]);
-}
 static void aw_loaded(char *out, size_t cap) {  // the field tiles the world manager has loaded (0x140639150), arena digit 8
     char *mgr = *(char **)(g_base + 0x3c123f8);
     size_t n = 0;
@@ -92,11 +81,32 @@ static void aw_clock_hold(void) {
     *(float *)(clock + CLOCK_RATE) = 0.0f, *(float *)(clock + CLOCK_BASE_RATE) = 0.0f;
     if (!told) told = 1, logf("arena-world: both clocks held (rates 0): no circle, no night");
 }
-static void aw_kill(char *me, const char *why) {  // HP 0 in the character's HP module (as df_hp reads it)
-    char **pd = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
-    if (!pd || IsBadReadPtr(pd, 8) || !*pd || IsBadReadPtr(*pd, 0x148)) return (void)logf("arena-world: %s: HP not writable", why);
-    *(int *)(*pd + 0x140) = 0;
-    logf("arena-world: %s: HP set to 0", why);
+// The kill a kill collision does (hit kind 0xf in 0x140461650): the character fades out (0x1403ce090(chr, 0.5, 1.0, 1),
+// the game's constants 0x1432f3688 / 0x1432f369c) and 0x140441ee0 on module bag slot 0x0e (+0x70) zeroes HP through
+// the game's setter 0x140427bc0 and sets the fall-death state (+0x1f, the death camera). 0.4.3-arena3: HP 0 written
+// directly killed him only when he hit something, 21 s of falling later.
+static void aw_kill(char *me, const char *why) {
+    char **bag = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    char *fall = bag && !IsBadReadPtr(bag + 0x0e, 8) ? bag[0x0e] : NULL;
+    if (!fall || IsBadReadPtr(fall, 0x20)) return (void)logf("arena-world: %s: no fall module, not killed", why);
+    ((void (*)(char *, float, float, char))(g_base + 0x3ce090))(me, *(float *)(g_base + 0x32f3688), *(float *)(g_base + 0x32f369c), 1);
+    ((void (*)(char *))(g_base + 0x441ee0))(fall);
+    logf("arena-world: %s: killed as a kill collision does (HP %d, fall death %u)", why, df_hp(me), (unsigned char)fall[0x1f]);
+}
+// The hawk's SpEffects (stateInfo 603 and the ride marker), off every frame; the bird module's route for the log.
+static int aw_bird_route(char *me) {
+    char **bag = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    char *bird = bag && !IsBadReadPtr(bag + 0x2e, 8) ? bag[0x2e] : NULL;
+    return bird && !IsBadReadPtr(bird + 0x10, 4) ? *(int *)(bird + 0x10) : -2;
+}
+static void aw_no_bird(char *me) {
+    static const unsigned BIRD[6] = {99200, 99202, 99205, 99210, 99211, 102610};
+    for (int i = 0; i < 6; i++) {
+        if (!speffect_on(me, BIRD[i])) continue;
+        int route = aw_bird_route(me);
+        ((unsigned char (*)(void *, int))(g_base + 0x3cdd40))(me, (int)BIRD[i]);
+        logf("arena-world: hawk SpEffect %u taken off (bird route %d, after: on %d)", BIRD[i], route, speffect_on(me, BIRD[i]));
+    }
 }
 static void arena_world_frame(int in_exped) {
     static int was, revives;
@@ -106,27 +116,39 @@ static void arena_world_frame(int in_exped) {
         return;
     }
     if (!g_arena_world) return;
-    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, logf("arena-world: in the Arena world (m60_43_39 only), arena block %08x", aw_block());
+    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, logf("arena-world: in the Arena world (the plate at sea level only), arena block %08x", aw_block());
     aw_clock_hold();
     char *me = local_player();
-    if (!me || IsBadReadPtr(me, 0x740) || (int)(GetTickCount() - g_aw_next) < 0) return;
-    g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : 500);
+    if (!me || IsBadReadPtr(me, 0x740)) return;
+    aw_no_bird(me);
     float p[3], l[3], hit[3];
+    if (g_aw_state == 2 && df_hp(me) > 0 && df_chr_pos(me, p) && aw_local(p, l) && l[1] < ARENA_PLATE[1] - ARENA_KILL_M) {  // every frame
+        logf("arena-world: off the plate: arena-tile local %.1f %.1f %.1f, %.1f m below its floor", l[0], l[1], l[2], ARENA_PLATE[1] - l[1]);
+        aw_kill(me, "off the plate");
+        if (df_hp(me) == 0) g_aw_state = 4, g_aw_dead = GetTickCount(), logf("arena-world: DEAD (killed off the plate)");
+        else g_aw_state = 0, logf("arena-world: not killed (HP %d): put back on the plate", df_hp(me));
+        g_aw_next = GetTickCount() + 200;
+        return;
+    }
+    if ((int)(GetTickCount() - g_aw_next) < 0) return;
+    g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : 500);
     unsigned at = *(unsigned *)(me + CHR_BLOCK_ID), id;
     int hp = df_hp(me);
     if (!df_chr_pos(me, p)) return;
     int have = aw_local(p, l);
     if (g_aw_state == 4) {
-        if (hp > 0) logf("arena-world: alive again (revive %d): block %08x, arena-tile local %.1f %.1f %.1f, HP %d: back on the plate", ++revives, at, l[0], l[1], l[2], hp), g_aw_state = 0;
+        if (hp > 0)
+            logf("arena-world: alive again (revive %d, %.1f s after the death): block %08x, arena-tile local %.1f %.1f %.1f, HP %d: back on the plate", ++revives,
+                 (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0;
         else return;
     } else if (hp == 0) {
-        g_aw_state = 4;
+        g_aw_state = 4, g_aw_dead = GetTickCount();
         logf("arena-world: DEAD (HP 0), block %08x, arena-tile local %s%.1f %.1f %.1f", at, have ? "" : "(none) ", l[0], l[1], l[2]);
         return;
     }
     float above[3] = {ARENA_PLATE[0], ARENA_PLATE[1] + ARENA_HOLD_M, ARENA_PLATE[2]};
     if (g_aw_state == 0) {
-        logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d", at, p[0], p[1], p[2], hp);
+        logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d, bird route %d", at, p[0], p[1], p[2], hp, aw_bird_route(me));
         if (aw_put(me, above, "held above the plate")) g_aw_state = 1, g_aw_since = GetTickCount();
         return;
     }
@@ -136,9 +158,9 @@ static void arena_world_frame(int in_exped) {
         float hy = r == 1 && aw_local(hit, hl) ? hl[1] : -1e9f;
         char loaded[200];
         aw_loaded(loaded, sizeof loaded);
-        logf("arena-world: waiting %.1f s: block %08x position %.1f %.1f %.1f, ray down at the plate: %s %.2f (id %08x); loaded:%s",
-             (GetTickCount() - g_aw_since) / 1000.0, at, p[0], p[1], p[2], r == 1 ? "hit, arena-tile y" : r == 0 ? "nothing" : r == -1 ? "no physics" : "no frame",
-             hy, r == 1 ? id : 0, loaded);
+        logf("arena-world: waiting %.1f s: block %08x position %.1f %.1f %.1f, bird route %d, ray down at the plate: %s %.2f (id %08x); loaded:%s",
+             (GetTickCount() - g_aw_since) / 1000.0, at, p[0], p[1], p[2], aw_bird_route(me),
+             r == 1 ? "hit, arena-tile y" : r == 0 ? "nothing" : r == -1 ? "no physics" : "no frame", hy, r == 1 ? id : 0, loaded);
         if (hy > ARENA_PLATE[1] - 1 && hy < ARENA_PLATE[1] + 3) {
             float on[3] = {ARENA_PLATE[0], hy + 2, ARENA_PLATE[2]};
             if (aw_put(me, on, "on the plate")) g_aw_state = 2, g_aw_since = GetTickCount();
@@ -148,19 +170,13 @@ static void arena_world_frame(int in_exped) {
         if (aw_world(above, w) && p[1] < w[1] - 5) aw_put(me, above, "held again (never in free fall)");
         return;
     }
-    // on the tile
-    if (have && l[1] < ARENA_PLATE[1] - ARENA_KILL_M) {
-        logf("arena-world: off the tile: arena-tile local %.1f %.1f %.1f, %.1f m below the plate", l[0], l[1], l[2], ARENA_PLATE[1] - l[1]);
-        aw_kill(me, "off the tile");
-        g_aw_next = GetTickCount() + 200;
-        return;
-    }
+    // on the plate (the kill: above, every frame)
     float up[3] = {p[0], p[1] + 1, p[2]}, down[3] = {0, -60, 0};
     int g = aw_ray(up, down, hit, &id);
     float dx = l[0] - ARENA_PLATE[0], dz = l[2] - ARENA_PLATE[2];
-    logf("arena-world: %3lu s block %08x HP %d downed %u | arena-tile local %s%.1f %.1f %.1f (%.1f m from the plate's middle, %.1f m above it) | ground "
+    logf("arena-world: %3lu s block %08x HP %d downed %u bird %d | arena-tile local %s%.1f %.1f %.1f (%.1f m from the plate's middle, %.1f m above it) | ground "
          "%s %.2f m below the feet (id %08x)",
-         (GetTickCount() - g_aw_since) / 1000, at, hp, (unsigned char)me[0x710], have ? "" : "(none) ", l[0], l[1], l[2], __builtin_sqrtf(dx * dx + dz * dz),
+         (GetTickCount() - g_aw_since) / 1000, at, hp, (unsigned char)me[0x710], aw_bird_route(me), have ? "" : "(none) ", l[0], l[1], l[2], __builtin_sqrtf(dx * dx + dz * dz),
          l[1] - ARENA_PLATE[1], g == 1 ? "hit" : g == 0 ? "NONE in 60 m" : "no physics", g == 1 ? p[1] - hit[1] : 0, g == 1 ? id : 0);
     static DWORD loaded_next;
     if ((int)(GetTickCount() - loaded_next) >= 0) {

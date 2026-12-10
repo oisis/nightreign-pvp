@@ -909,6 +909,11 @@ static void df_death_restart_hook(long long *ev, void *sm) {
         ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
         return;
     }
+    if (g_arena_world) {  // arena-world: every death is the game's revive; no extra life spent, never the game over
+        logf("day flow: arena-world: the game's death restart revives (no extra life used, no game over)");
+        ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
+        return;
+    }
     if (g_df_ended) return;
     // The host (summons in the session or not) and an ally alike (owner, 2026-11-22): the life a player has goes, the game's
     // own revive (a level less). As the game's events: 1180 (squad) gives each squad member 10002..10004 its 540155 /

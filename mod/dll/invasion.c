@@ -7306,7 +7306,6 @@ static void sah_rejoin_start(char *step, int *block) {
 // 0x140c3f326: RespawnEnter's respawn point (respawn manager)
 static void sah_respawn_point(char *rp) {
     ((void (*)(char *))(g_base + 0xba2b80))(rp);
-    if (g_arena_world && rp) return aw_respawn_point(rp);  // arena-world: the revive on the evergaol plate
     if (g_sah != 2 || !rp) return;
     logf("summon at host: the game's respawn point: valid %u block %08x pos %.1f %.1f %.1f", (unsigned char)rp[0x40], *(unsigned *)(rp + 0x18),
          *(float *)(rp + 0x20), *(float *)(rp + 0x24), *(float *)(rp + 0x28));
@@ -7666,6 +7665,13 @@ static void step_hook(void *ctrl, void *time, int step) {
     if (g_party && step >= 1 && step <= 11) {
         logf("party: matching step %s set back to None (gathered over our lobby)", STEP_NAMES[step]);
         ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
+        return;
+    }
+    if (g_arena_world && step == 19) {  // arena-world: no expedition intro (StartCutscene 0xb5c740's cutscene 10000100 / 10000120)
+        // what that step does besides the cutscene (0x1406af640(0): gm+0xae5), then MoveMapStart as a joiner enters (move_force)
+        ((void (*)(char))(g_base + 0x6af640))(0);
+        logf("arena-world: StartCutscene skipped (no intro cutscene): straight to MoveMapStart");
+        ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, 21);
         return;
     }
     if (g_party == PARTY_HOST_STARTED) party_host_step(ctrl, step);
