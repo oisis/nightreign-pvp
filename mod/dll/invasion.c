@@ -53,7 +53,7 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
 #define ARENA_ROW                 103       // "Arena": a 1v1 duel on the hub's Shore (arena.h)
-#define ARENA_BLOCK               0x3c2b2700u  // arena-world (test): m60_43_39_00, the evergaol of attach point 604 (arena_world.h)
+#define ARENA_BLOCK               0x3c2b2780u  // arena-world (test): m60_43_39_80, the evergaol of attach point 604 (arena_world.h)
 
 static char log_path[MAX_PATH];
 static char *g_base;
@@ -2943,9 +2943,9 @@ static void variant_set(unsigned *out, unsigned want, const char *what, unsigned
 }
 static unsigned *variant_hook(unsigned *out, unsigned *id, unsigned long long mode) {
     ((unsigned *(*)(unsigned *, unsigned *, unsigned long long))(g_base + 0x6ab7a0))(out, id, mode);
-    if (g_arena_world && !(mode & 0xff) && id && *id >> 24 == 60) {  // arena-world: the evergaol tile's _00, the rest empty
+    if (g_arena_world && !(mode & 0xff) && id && *id >> 24 == 60) {  // arena-world: the launcher's arena files (evergaol tile stripped, the rest empty)
         unsigned m = *id, x = m >> 16 & 0xff, z = m >> 8 & 0xff, lod = m & 0xf, top = m & 0xffffff00u;
-        if (lod == 0 && x >= 42 && x <= 45 && z >= 36 && z <= 39) *out = top == (ARENA_BLOCK & 0xffffff00u) ? top : top | 0x80;
+        if (lod == 0 && x >= 42 && x <= 45 && z >= 36 && z <= 39) *out = top | 0x80;
         if (lod == 1 && x >= 21 && x <= 22 && z >= 18 && z <= 19) *out = top | 0x81;
         if (lod == 2 && x >= 10 && x <= 11 && z == 9) *out = top | 0x62;
         return out;
@@ -7306,6 +7306,7 @@ static void sah_rejoin_start(char *step, int *block) {
 // 0x140c3f326: RespawnEnter's respawn point (respawn manager)
 static void sah_respawn_point(char *rp) {
     ((void (*)(char *))(g_base + 0xba2b80))(rp);
+    if (g_arena_world && rp) return aw_respawn_point(rp);  // arena-world: the revive on the evergaol plate
     if (g_sah != 2 || !rp) return;
     logf("summon at host: the game's respawn point: valid %u block %08x pos %.1f %.1f %.1f", (unsigned char)rp[0x40], *(unsigned *)(rp + 0x18),
          *(float *)(rp + 0x20), *(float *)(rp + 0x24), *(float *)(rp + 0x28));

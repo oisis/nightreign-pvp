@@ -3165,10 +3165,14 @@ static buf entry_unprefixed(buf e, u64 hdr) {
     for (u64 k = 8; k < hdr; k += 8) { u64 v = rd64(e.p + k); if (entry_offset_field(hdr, k) && v >= first && v <= e.n) wr64(o.p + k, v - first + at); }
     return o;
 }
-// Tile file t (x, z) + the woods half's moved parts and events on that tile. Models: by name, new ones copied from the
-// half after the last of their type; parts after the last of their type (assets are last), own index fields; events
-// after the last of their type, their part index remapped, event number +8 past the tile's highest.
-static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
+// Which of H's parts / events go into a tile file and where: the position turned by rot_y degrees about Y (x' = x cos +
+// z sin, z' = -x sin + z cos, as an attach point turns its small map: analysis 17 12.1), then moved by d; the part's own
+// Y rotation +rot_y. no_entity: the copies get entity id 0.
+typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y; } msb_pick;
+// Tile file dt + the parts and events of H that k picks. Models: by name, new ones copied from H after the last of their
+// type; parts after the last of their type (assets are last), own index fields; events after the last of their type,
+// their part index remapped, event number +8 past the tile's highest.
+static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *moved_parts, int *moved_events) {
     msb_file T, M;
     buf none = {0};
     if (!msb_parse(dt, &T) || T.nl != 6) return none;
@@ -3179,12 +3183,12 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     for (int i = 0; i < nm; i++) mod[i] = dup_buf(T.l[MODEL].e[i]);
     for (int i = 0; i < np; i++) parts[i] = dup_buf(T.l[PARTS].e[i]);
     for (int i = 0; i < ne; i++) ev[i] = dup_buf(T.l[EVENT].e[i]);
-    int hp = H->l[PARTS].n, *new_index = xalloc(sizeof(int) * (hp + 1)), hx, hz;
+    int hp = H->l[PARTS].n, *new_index = xalloc(sizeof(int) * (hp + 1));
     char a[64], b[64];
     for (int i = 0; i < hp; i++) new_index[i] = -1;
     for (int i = 0; i < hp && np < T.l[PARTS].n + cap; i++) {
         buf src = H->l[PARTS].e[i];
-        if (!woods_moved_part(src) || !msb_tile(src, &hx, &hz) || hx != x || hz != z || msb_tile_variant(src) != v) continue;
+        if (!k->part(src, k->ctx)) continue;
         int hm = (int)rd32(src.p + 0x14), mi = -1;
         if (hm < 0 || hm >= H->l[MODEL].n) return none;
         msb_name(H->l[MODEL].e[hm], a, sizeof a);
@@ -3205,8 +3209,13 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
             msb_name(parts[k], c, sizeof c);
             if (!strcmp(b, c)) { free(e.p), e = dup_buf(src); break; }
         }
-        float lx = rd_f32(e.p + 0x20) - (float)((x - (x < 44 ? 42 : 46)) * 256 + 128), lz = rd_f32(e.p + 0x28) - (float)((z - 38) * 256 + 128);
-        wr_f32(e.p + 0x20, lx), wr_f32(e.p + 0x28, lz);
+        if (k->rot_y != 0) {
+            float a = k->rot_y * 3.14159265f / 180, c = __builtin_cosf(a), sn = __builtin_sinf(a), px = rd_f32(e.p + 0x20), pz = rd_f32(e.p + 0x28);
+            wr_f32(e.p + 0x20, px * c + pz * sn), wr_f32(e.p + 0x28, -px * sn + pz * c), wr_f32(e.p + 0x30, rd_f32(e.p + 0x30) + k->rot_y);
+        }
+        for (int c = 0; c < 3; c++) wr_f32(e.p + 0x20 + 4 * c, rd_f32(e.p + 0x20 + 4 * c) + k->d[c]);
+        u64 eo = k->no_entity && e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
+        if (eo && eo + 4 <= e.n) wr32(e.p + eo, 0);
         wr32(e.p + 0x14, (u32)mi), wr32(mod[mi].p + 0x18, rd32(mod[mi].p + 0x18) + 1);
         msb_name(e, b, sizeof b);
         const char *u = strrchr(b, '_');
@@ -3215,7 +3224,7 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     }
     for (int s = 0; s < H->l[EVENT].n && ne < T.l[EVENT].n + cap; s++) {
         buf src = H->l[EVENT].e[s];
-        if (!woods_moved_event(src) || !msb_tile(src, &hx, &hz) || hx != x || hz != z || msb_tile_variant(src) != v) continue;
+        if (!k->event || !k->event(src, k->ctx)) continue;
         buf e = entry_unprefixed(src, 0x30);
         u32 et = rd32(e.p + 0xc);
         u64 to = rd64(e.p + 0x20);
@@ -3254,6 +3263,23 @@ static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *mo
     msb_file R;
     if (!msb_parse(out, &R) || R.l[PARTS].n != np || R.l[EVENT].n != ne) { free(out.p); return none; }
     return out;
+}
+// Tile file t (x, z) + the woods half's moved parts and events on that tile, moved from the half's frame to the tile's.
+typedef struct { int x, z, v; } woods_tile;
+static int woods_part_on(buf e, const void *c) {
+    const woods_tile *t = c;
+    int x, z;
+    return woods_moved_part(e) && msb_tile(e, &x, &z) && x == t->x && z == t->z && msb_tile_variant(e) == t->v;
+}
+static int woods_event_on(buf e, const void *c) {
+    const woods_tile *t = c;
+    int x, z;
+    return woods_moved_event(e) && msb_tile(e, &x, &z) && x == t->x && z == t->z && msb_tile_variant(e) == t->v;
+}
+static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
+    woods_tile t = {x, z, v};
+    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0};
+    return msb_with_parts(dt, H, &k, moved_parts, moved_events);
 }
 // A (first variant, kept outside B's tiles) + B (on B's tiles) -> composed MSB; names_b gets the map-piece model names
 // (as "digits") of B's parts, whose files come from B's folder.
@@ -3470,14 +3496,16 @@ static int write_msb(const char *name, buf m) {
 }
 // The region objects (see msb_entity): into each region tile file, out of the region's own half (written again as an
 // override; the composed halves leave them out in msb_compose). The base map's files (_00 / _02) stay the game's.
-static int strip_half(const msb_file *H, const char *name, int *left_parts) {
+// H without the parts / events drop_part / drop_event pick (assets' own index fields, per-type indices, model counts,
+// treasure / ObjAct part indices remapped); *left_events: kept events whose part was dropped. Returns the MSB.
+static buf msb_strip(const msb_file *H, int (*drop_part)(buf), int (*drop_event)(buf), int *left_parts, int *left_events) {
     msb_file M;
     memcpy(&M, H, sizeof M);
     buf *p = xalloc(sizeof(buf) * (H->l[5].n + 1)), *e = xalloc(sizeof(buf) * (H->l[1].n + 1));
     int np = 0, ne = 0, left = 0;
     int *ni = xalloc(sizeof(int) * (H->l[5].n + 1));
-    for (int i = 0; i < H->l[5].n; i++) if (!woods_moved_part(H->l[5].e[i])) p[np++] = H->l[5].e[i];
-    for (int i = 0, k = 0; i < H->l[5].n; i++) ni[i] = woods_moved_part(H->l[5].e[i]) ? -1 : k++;
+    for (int i = 0; i < H->l[5].n; i++) if (!drop_part(H->l[5].e[i])) p[np++] = H->l[5].e[i];
+    for (int i = 0, k = 0; i < H->l[5].n; i++) ni[i] = drop_part(H->l[5].e[i]) ? -1 : k++;
     for (int i = 0; i < np; i++) {  // part indices: assets' own index fields
         p[i] = dup_buf(p[i]);
         if (rd32(p[i].p + 0xc) != 13) continue;
@@ -3489,7 +3517,7 @@ static int strip_half(const msb_file *H, const char *name, int *left_parts) {
     memset(&tc, 0, sizeof tc);
     for (int i = 0; i < np; i++) wr32(p[i].p + 0x10, (u32)type_next(&tc, rd32(p[i].p + 0xc)));
     for (int i = 0; i < H->l[1].n; i++) {  // events that stay (treasure +8 / ObjAct +4 part index)
-        if (woods_moved_event(H->l[1].e[i])) continue;
+        if (drop_event(H->l[1].e[i])) continue;
         buf ev = dup_buf(H->l[1].e[i]);
         u32 et = rd32(ev.p + 0xc);
         u64 to = rd64(ev.p + 0x20);
@@ -3507,10 +3535,14 @@ static int strip_half(const msb_file *H, const char *name, int *left_parts) {
     for (int k = 0; k < nmod; k++) mo[k] = dup_buf(H->l[0].e[k]), wr32(mo[k].p + 0x18, 0);
     for (int i = 0; i < np; i++) { int mi = (int)rd32(p[i].p + 0x14); if (mi >= 0 && mi < nmod) wr32(mo[mi].p + 0x18, rd32(mo[mi].p + 0x18) + 1); }
     M.l[0].e = mo, M.l[5].e = p, M.l[5].n = np, M.l[1].e = e, M.l[1].n = ne;
-    buf out = msb_write(&M);
+    *left_parts = np, *left_events = left;
+    return msb_write(&M);
+}
+static int strip_half(const msb_file *H, const char *name, int *left_parts) {
+    int left;
+    buf out = msb_strip(H, woods_moved_part, woods_moved_event, left_parts, &left);
     int ok = !left && write_msb(name, out);
     free(out.p);
-    *left_parts = np;
     return ok;
 }
 static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_path) {
@@ -3546,12 +3578,13 @@ static int build_woods_objects(const char *game_dir, buf bhd, const char *bdt_pa
     return ok;
 }
 // --- arena-world (test, analysis 18; owner 2026-12-10: the Arena keeps one tile, the evergaol's) -----------------------
-// The DLL gives every field tile but ARENA_TILE (42..45 x 36..39) the variant digit 8, the lod-1 quadrants (21..22 x
+// The DLL gives every field tile (42..45 x 36..39) the variant digit 8, the lod-1 quadrants (21..22 x
 // 18..19) 8 and the lod-2 halves (10..11 x 09) 6, only on an Arena expedition (variant_hook); no map of the game has
 // those digits (tile files 0..5, quadrants 0..5, halves 0..5 + the pairs' 7 / 9). Here their files: empty MSBs, and for
 // each tile the folder files of the sea tile m60_46_38_00 (no part uses them: the files a real tile variant has, h / l /
 // f collision archives with their entry names moved to the new tile, the rest bytes as in the archive, as the composed
-// halves' pieces and lighting are), for each half its own lighting. The evergaol tile keeps its _00 file (DLL).
+// halves' pieces and lighting are), for each half its own lighting. The evergaol tile's _80 is its own _00 stripped
+// (build_arena_tile).
 #define ARENA_TILE_X 43  // attach point 604: plate AEG001_169 at 99.79 101.23 82.09 in m60_43_39_00 (and _50), no enemy within 60 m
 #define ARENA_TILE_Z 39
 static u32 bhf_path_hash(const u8 *w, u64 n) {  // the archive's name hash over a UTF-16 name: "/" first, "\" as "/", lower case
@@ -3618,12 +3651,12 @@ static int arena_copy_folder(buf bhd, const char *bdt, const char *an, const cha
     static const char *const Q[3] = {"high", "middle", "low"};
     char from[300], rel[300], suf[64];
     int copied = 0;
-    for (int k = 0; k < 21 + 3 + (tile ? 3 * 2 + 2 : 0); k++) {
+    for (int k = 0; k < 21 + 3 + (tile ? 3 * 2 + 3 : 0); k++) {
         int bhf = 0;
         if (k < 21) snprintf(suf, sizeof suf, "_envmap_%02d_%s_00.tpfbnd.dcx", k / 3, Q[k % 3]);
         else if (k < 24) snprintf(suf, sizeof suf, "_%s.ivinfobnd.dcx", Q[k - 21]);
         else if (k < 30) bhf = 1;
-        else snprintf(suf, sizeof suf, k == 30 ? ".nva.dcx" : ".nvmhktbnd.dcx");
+        else snprintf(suf, sizeof suf, k == 30 ? ".nva.dcx" : k == 31 ? ".nvmhktbnd.dcx" : "_0000.btl.dcx");
         if (bhf) {  // h60_46_38_00.hkxbhd / .hkxbdt
             const char *ext = (k - 24) % 2 ? "hkxbdt" : "hkxbhd";
             char kind = "hlf"[(k - 24) / 2];
@@ -3637,6 +3670,72 @@ static int arena_copy_folder(buf bhd, const char *bdt, const char *an, const cha
         free(d.p);
     }
     return copied;
+}
+// The arena tile (owner, 0.4.3-arena2 run: trees, a bridge, mobs and animals around the evergaol; "strange walls"
+// where a high rock was). m60_43_39_00 keeps its terrain (map pieces, type 0), its collisions (5), its player start (4)
+// and the evergaol plate AEG001_169; enemies (2), dummies (9, 10), every other asset (13) and all events go. Trees or
+// rocks inside the terrain mesh m433900 stay (one FLVER). The tile's big-base points 106 (0, 176, -77) and 107 (-24, 198,
+// 111) are holes in that mesh (no vertex in 15 m, analysis 17 2.4) that a small map fills; small maps are never placed
+// in the arena, so their default fillers' ground and rock go in statically, as E3 did: m20_50_00_00 (106, turned 0) and
+// m20_60_00_00 (107, turned 40): the ground AEG584 (own collision), the rock spire AEG300, AEG552 and the rocks AEG004.
+// The seal AEG099_170 comes from the evergaol's small map m46_70 at point 604 (turned -82.82). Copies get entity id 0.
+static int aw_keep_part(buf e) {  // 1: keep (in the arena tile)
+    u32 t = rd32(e.p + 0xc);
+    char nm[64];
+    msb_name(e, nm, sizeof nm);
+    return t == 0 || t == 4 || t == 5 || (t == 13 && !strncmp(nm, "AEG001_169_", 11));
+}
+static int aw_drop_part(buf e) { return !aw_keep_part(e); }
+static int aw_drop_event(buf e) { (void)e; return 1; }
+static int aw_named(buf e, const void *c) {
+    char nm[64];
+    msb_name(e, nm, sizeof nm);
+    return rd32(e.p + 0xc) == 13 && !strcmp(nm, c);
+}
+static int aw_filler(buf e, const void *c) {
+    char nm[64];
+    (void)c;
+    msb_name(e, nm, sizeof nm);
+    return rd32(e.p + 0xc) == 13 && (!strncmp(nm, "AEG584_", 7) || !strncmp(nm, "AEG300_", 7) || !strncmp(nm, "AEG552_", 7) || !strncmp(nm, "AEG004_", 7));
+}
+static buf aw_read_msb(const char *game_dir, buf bhd, const char *bdt_path, const char *name, msb_file *m) {
+    char from[300];
+    snprintf(from, sizeof from, "/map/mapstudio/%s.msb.dcx", name);
+    buf z = archive_read(bhd, bdt_path, from), d = z.p ? dcx_read(game_dir, z) : z, none = {0};
+    free(z.p);
+    if (!d.p || !msb_parse(d, m) || m->nl != 6) return logf_("arena-world: %s not read", name), free(d.p), none;
+    return d;
+}
+static int build_arena_tile(const char *game_dir, buf bhd, const char *bdt_path) {
+    msb_file T, S, F1, F2, R;
+    buf td = aw_read_msb(game_dir, bhd, bdt_path, "m60_43_39_00", &T), sd = aw_read_msb(game_dir, bhd, bdt_path, "m46_70_00_00", &S);
+    buf f1 = aw_read_msb(game_dir, bhd, bdt_path, "m20_50_00_00", &F1), f2 = aw_read_msb(game_dir, bhd, bdt_path, "m20_60_00_00", &F2);
+    buf a = {0}, b = {0}, c = {0}, d = {0};
+    int kept = 0, left = 0, seal = 0, fill = 0, ev = 0, ok = td.p && sd.p && f1.p && f2.p;
+    if (ok) a = msb_strip(&T, aw_drop_part, aw_drop_event, &kept, &left), ok = a.p && !left;
+    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {99.79f, 101.23f, 82.09f}, 1, -82.82f};
+    msb_pick p1 = {aw_filler, NULL, NULL, {0.0f, 176.0f, -77.0f}, 1, 0.0f};
+    msb_pick p2 = {aw_filler, NULL, NULL, {-24.0f, 198.0f, 111.0f}, 1, 40.0f};
+    if (ok) b = msb_with_parts(a, &S, &ps, &seal, &ev), ok = b.p && seal == 1;
+    if (ok) c = msb_with_parts(b, &F1, &p1, &fill, &ev), ok = c.p != NULL;
+    if (ok) d = msb_with_parts(c, &F2, &p2, &fill, &ev), ok = d.p && msb_parse(d, &R) && R.l[5].n == kept + seal + fill;
+    if (ok) ok = write_msb("m60_43_39_80", d);
+    int files = ok ? arena_copy_folder(bhd, bdt_path, "m60_43_39_00", "m60_43_39_80", 1) : 0, pieces = 0;
+    ok = ok && files > 0;
+    for (int i = 0; ok && i < T.l[0].n; i++) {  // the terrain pieces (models of type 0, "m433900" -> m60_43_39_80_433900.mapbnd)
+        char nm[64], from[300], rel[300];
+        msb_name(T.l[0].e[i], nm, sizeof nm);
+        if (rd32(T.l[0].e[i].p + 8) != 0 || nm[0] != 'm') continue;
+        snprintf(from, sizeof from, "/map/m60/m60_43_39_00/m60_43_39_00_%s.mapbnd.dcx", nm + 1);
+        snprintf(rel, sizeof rel, "m60/m60_43_39_80/m60_43_39_80_%s.mapbnd.dcx", nm + 1);
+        buf p = archive_read(bhd, bdt_path, from);
+        ok = p.p && arena_write(rel, p), pieces += ok;
+        free(p.p);
+    }
+    logf_("arena-world: m60_43_39_80: %d of %d parts kept (terrain, collisions, start, plate), %d events out, seal %d, %d filler parts (106, 107); "
+          "%d folder files, %d terrain pieces%s", kept, T.l[5].n, T.l[1].n, seal, fill, files, pieces, ok ? "" : "; FAILED");
+    free(a.p), free(b.p), free(c.p), free(d.p), free(td.p), free(sd.p), free(f1.p), free(f2.p);
+    return ok;
 }
 static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path) {
     buf z = archive_read(bhd, bdt_path, "/map/mapstudio/m60_46_38_00.msb.dcx"), d = z.p ? dcx_read(game_dir, z) : z;
@@ -3652,7 +3751,7 @@ static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path
         if (t < 16) x = 42 + t / 4, zz = 36 + t % 4, v = 8, lod = 0;
         else if (t < 20) x = 21 + (t - 16) / 2, zz = 18 + (t - 16) % 2, v = 8, lod = 1;
         else x = 10 + t - 20, zz = 9, v = 6, lod = 2;
-        if (lod == 0 && x == ARENA_TILE_X && zz == ARENA_TILE_Z) continue;
+        if (lod == 0 && x == ARENA_TILE_X && zz == ARENA_TILE_Z) { ok = build_arena_tile(game_dir, bhd, bdt_path); continue; }
         snprintf(nm, sizeof nm, "m60_%02d_%02d_%d%d", x, zz, v, lod);
         snprintf(rel, sizeof rel, "mapstudio/%s.msb.dcx", nm);
         ok = arena_write(rel, packed);
@@ -3666,7 +3765,7 @@ static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path
         if (lod == 0) tiles++, files += c; else other++, files += c > 0 ? c : 0;
     }
     logf_("arena-world: %d tiles emptied (variant 8, the sea tile's folder files), %d lod-1 / lod-2 files emptied (8 / 6), %d folder files; "
-          "m60_%d_%d keeps its own%s", tiles, other, files, ARENA_TILE_X, ARENA_TILE_Z, ok ? "" : "; FAILED");
+          "m60_%d_%d stripped (variant 8)%s", tiles, other, files, ARENA_TILE_X, ARENA_TILE_Z, ok ? "" : "; FAILED");
     free(empty.p), free(packed.p), free(d.p);
     return ok;
 }
