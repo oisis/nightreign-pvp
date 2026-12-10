@@ -2382,6 +2382,7 @@ static int boss_death(unsigned id) {
 static void df_kill(unsigned id);
 static void df_chr_pass_hook(char *chr);
 static unsigned long long es_enable_hook(int *ent, char disable);
+static unsigned char lone_timer_hook(void *list, int id);
 static void sb_place_hook(char *ga, unsigned *key, void *a3);
 static void df_death_restart_install(void);
 static int df_extra_life(char *me, int use);
@@ -3408,6 +3409,7 @@ static void hook_acceptance(void) {
     if (1) {
         hook_call(0x674f37, 0x66f3b0, (void *)finish_down_hook, "finish test: going down");
         hook_call(0x43dac3, 0x66dec0, (void *)finish_hit_hook, "finish test: gauge hit");
+        hook_call(0x674fd9, 0x509150, (void *)lone_timer_hook, "lone down: the bleed-out timer's 102120 check");
         if ((g_settings[S_ULT_PVP] && g_settings[S_ULT_PVP] != 100) || g_debug_log) ult_pvp_install();
         rune_install();
         flask_log_install();
@@ -7560,8 +7562,23 @@ static int someone_to_act_in_session(char *why, size_t cap) {
     if (!why[0]) snprintf(why, cap, "nobody else");
     return up;
 }
+// 0x140674eb0 at 0x140674fd9 asks 0x140509150(chr +0x190, 102120) and, while it is on, sets the timer back to 15 s
+// before its bleed-out check. 102121 does not end 102120 in a boss fight: common 1302 sets 102120 again while 9015 is
+// on (deck 0.4.0, 20:54:48: "lone down" logged, then "timer 15.00 ... 102120 1" every frame, the host down for good).
+// So once the lone down ended (g_lone_ended), that check answers "not on" for our own character only: the timer then
+// runs from the 0 written below and the game's own bleed-out death follows.
+static char *g_lone_ended;
+static unsigned char lone_timer_hook(void *list, int id) {
+    char *me = local_player();
+    if (g_lone_ended && me == g_lone_ended && !IsBadReadPtr(me, 0x198) && *(void **)(me + 0x190) == list) {
+        static char *told;
+        if (told != me) told = me, logf("lone down: 102120 on us ignored by the bleed-out timer (timer %.2f): the death follows", *(float *)(me + 0x718));
+        return 0;
+    }
+    return ((unsigned char (*)(void *, int))(g_base + 0x509150))(list, id);
+}
 static void lone_down_frame(void) {
-    static char *ended, *final_left;
+    static char *final_left;
     static unsigned area;
     static int mp_at_load;
     char *me = local_player(), *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
@@ -7573,7 +7590,7 @@ static void lone_down_frame(void) {
     // left), so it shields the down only when the map (block area) was entered with nobody else in the session.
     if (ok && *(unsigned *)(me + CHR_BLOCK_ID) >> 24 != area) area = *(unsigned *)(me + CHR_BLOCK_ID) >> 24, mp_at_load = others > 0;
     if (!ok || me[0x710] != 1) {
-        ended = final_left = NULL;
+        g_lone_ended = final_left = NULL;
         return;
     }
     if (!g_in_exped || (g_join == 4 && !g_as_ally) || (speffect_on(me, 6999500) && !mp_at_load)) return;
@@ -7590,15 +7607,15 @@ static void lone_down_frame(void) {
     }
     char why[300];
     if (someone_to_act_in_session(why, sizeof why)) {
-        if (ended == me) logf("lone down: a squad member up or an invader in the session again (%s): left to the game", why);
-        ended = NULL;
+        if (g_lone_ended == me) logf("lone down: a squad member up or an invader in the session again (%s): left to the game", why);
+        g_lone_ended = NULL;
         return;
     }
-    if (ended != me) {
+    if (g_lone_ended != me) {
         logf("lone down: down (gauge %.1f, timer %.2f, HP %d, 102120 %d) and nobody to act on us in the session (no squad member up, no invader: %s): 102121 and timer 0, "
              "the bleed-out death", *(float *)(me + 0x714), *(float *)(me + 0x718), chr_hp(me), speffect_on(me, 102120), why);
         ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, 102121, 0);
-        ended = me;
+        g_lone_ended = me;
     }
     *(float *)(me + 0x718) = 0;
 }
