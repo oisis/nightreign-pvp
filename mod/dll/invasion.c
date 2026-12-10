@@ -69,7 +69,7 @@ static const char *const KEY_LINES[] = {
     "host: session up", "host: expedition reached", "host: expedition over", "host: member admitted", "role: ",
     "host: no member left", "leave done", "join: search started", "joining lobby", "join -> ", "stopping (",
     "in the host's world", "world sync at step", "invasion won", "invasion lost", "invasion neither", "level: ", "map test", "two-regions", "expedition: result", "reward test: won", "reward test: lost", "extra life", "game over requested", "the game's result",
-    "expedition end requested", "flags: ", "lag: ", "voice: ", "move check: ", "map pin: ", "name tag: ", "scaling: ", "version: ", "counts overlay: ", "capacity: ", "slot: ", "map test",  "still down", "watchdog", "no map load", "went back", "code patch", "crash", "small-base registry", "hub fire test", "hub rock probe", "hub rocks:", "arena", "hub session", "hub test"};
+    "expedition end requested", "flags: ", "lag: ", "voice: ", "move check: ", "map pin: ", "name tag: ", "scaling: ", "version: ", "counts overlay: ", "capacity: ", "slot: ", "map test",  "still down", "watchdog", "no map load", "went back", "code patch", "crash", "small-base registry", "hub fire test", "hub rock probe", "hub rocks:", "arena", "hub session", "hub test", "menu: all searches"};
 static void logf(const char *fmt, ...) {
     char line[1024];
     va_list ap;
@@ -1441,6 +1441,7 @@ static unsigned long long leave_tail_2910(char *sm, unsigned long long arg) {
     return ((unsigned long long (*)(char *, unsigned long long))(g_base + 0xdf1180))(sm, arg);
 }
 static unsigned long long hub_init_gate_hook(void);  // hub_arena.h
+static void hub_init_gate2_install(void);  // hub_arena.h
 static void hook_jump(unsigned rva_site, unsigned rva_target, void *hook, const char *what) {
     unsigned char *site = (unsigned char *)g_base + rva_site;
     int expected = (int)(rva_target - (rva_site + 5));
@@ -3506,6 +3507,7 @@ static void hook_acceptance(void) {
         hook_call(SYNC_SEND_SITES[i], RVA_SESSION_SEND, (void *)sync_send_hook, "sync request send");
     hook_call(0xdcdd52, RVA_SESSION_READ, (void *)sync_read_hook, "host sync request read");
     hook_call(0xdcdf8a, 0x68b5e0, (void *)hub_init_gate_hook, "hub session (host): HostInitInfo answer gate");  // forces only while hub-hosting
+    hub_init_gate2_install();  // the same for a member with +0xea 0
     hook_call(RVA_MATCH_VALUE_CALL, RVA_MATCH_VALUE, (void *)match_value_hook, "player data receive");
     hook_call(RVA_READY_READ_CALL, RVA_READY_READ, (void *)ready_read_hook, "host ready read");
     hook_call(RVA_GO_SEND_CALL, RVA_GO_SEND, (void *)go_send_hook, "host go send");
@@ -7125,11 +7127,23 @@ static int counts_in_hub(void) {
 }
 static void counts_tick(void) {  // game thread (step hook)
     if (g_ov_off || voice_ov_tick()) return;
-    if (!counts_in_hub()) {
+    static int was_in = -1;
+    int in = counts_in_hub();
+    if (in != was_in) {
+        char *me = local_player();
+        logf("counts overlay: %s (block %08x, in an expedition %d, join %d, counts made %d, text kept %d)", in ? "shown" : "hidden",
+             me && !IsBadReadPtr(me + CHR_BLOCK_ID, 4) ? *(unsigned *)(me + CHR_BLOCK_ID) : 0, g_in_expedition, g_join, g_counts_n, g_ov.has_text);
+        was_in = in;
+    }
+    if (!in) {
         ov_hide();
         return;
     }
-    if (!g_ov.shown && g_ov.has_text) g_ov.shown = 1;  // back in the hub: the last counts again
+    // Back in the hub: the last counts again. The voice overlay drops its text when talking ends outside the hub
+    // (has_text 0, Deck 0.4.0: "MIC" while joined at 19:13:32), and counts_from_list sets the lines only when a
+    // number changes, so the counts are put back here.
+    if (!g_ov.shown && g_ov.has_text) g_ov.shown = 1;
+    else if (!g_ov.has_text && g_counts_n) ov_set_lines(g_counts_lines, g_counts_n);
     if (!steam_ready()) return;
     DWORD now = GetTickCount();
     if (!g_count_call) {

@@ -40,6 +40,49 @@ static unsigned long long hub_init_gate_hook(void) {
     return forced ? (r & ~0xffull) | 1 : r;
 }
 
+// The same Host step's other path (0x140dcdfda, a member with +0xea == 0): the answer goes only while the byte
+// 0x143c12c02 is set (cmp + je 0x140dce500). 0.4.0's two-player test: both joiners showed +0xea 0 at the host
+// ("host test: member 1 ... ea 0"), no gate line above was ever written, and each joiner left after the 30 s
+// HostInitInfo timeout. While we host in the hub, that je goes to a stub that answers (the game's own r8 = 0 path).
+// Tried at the start and then once a second for 2 minutes (the session code can still be rewritten at the start, see
+// hooks_retry).
+static volatile int g_hub_gate_forced;
+static int g_hub_gate2_ok, g_hub_gate2_tries;
+static void hub_init_gate2_install(void) {
+    static const unsigned char want[13] = {0x80, 0x3d, 0x21, 0x4c, 0xe4, 0x02, 0x00, 0x0f, 0x84, 0x19, 0x05, 0x00, 0x00};
+    unsigned char *site = (unsigned char *)g_base + 0xdcdfda;
+    if (g_hub_gate2_ok || g_hub_gate2_tries > 120) return;
+    if (memcmp(site, want, sizeof want)) {
+        if (!g_hub_gate2_tries++ || g_hub_gate2_tries > 120)
+            logf("hub session (host): HostInitInfo gate (+0xea 0) at dcdfda not as expected (%02x %02x %02x), %s", site[0], site[7], site[8],
+                 g_hub_gate2_tries > 120 ? "NOT hooked" : "tried again for 2 minutes");
+        return;
+    }
+    unsigned char *stub = near_alloc(64), *at = stub;
+    g_hub_gate2_ok = 1;
+    if (!stub) return (void)logf("hub session (host): HostInitInfo gate (+0xea 0): no room for a stub, NOT hooked");
+    void *hosting = &g_hub_hosting, *forced = (void *)&g_hub_gate_forced, *skip = g_base + 0xdce500, *answer = g_base + 0xdcdfe7;
+    *at++ = 0x48, *at++ = 0xb8, memcpy(at, &hosting, 8), at += 8;  // mov rax, &g_hub_hosting
+    *at++ = 0x83, *at++ = 0x38, *at++ = 0x00;                      // cmp dword [rax], 0
+    *at++ = 0x75, *at++ = 0x0c;                                    // jne answer
+    *at++ = 0x48, *at++ = 0xb8, memcpy(at, &skip, 8), at += 8;     // mov rax, 0x140dce500 (the game's skip)
+    *at++ = 0xff, *at++ = 0xe0;                                    // jmp rax
+    *at++ = 0x48, *at++ = 0xb8, memcpy(at, &forced, 8), at += 8;   // answer: mov rax, &g_hub_gate_forced
+    *at++ = 0xff, *at++ = 0x00;                                    // inc dword [rax]
+    *at++ = 0x48, *at++ = 0xb8, memcpy(at, &answer, 8), at += 8;   // mov rax, 0x140dcdfe7 (the answer)
+    *at++ = 0xff, *at++ = 0xe0;                                    // jmp rax
+    if (patch_rel32(site + 9, site + 13, stub)) logf("hub session (host): HostInitInfo gate (+0xea 0): hooked (dcdfe1)");
+}
+static void hub_gate_log(void) {  // once a second while answers are forced
+    static int told;
+    static DWORD next;
+    if (g_hub_gate_forced == told || (int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 1000;
+    logf("hub session (host): HostInitInfo answered for a member with +0xea 0 (byte 0x143c12c02 %u; %d times so far)",
+         *(unsigned char *)(g_base + 0x3c12c02), g_hub_gate_forced);
+    told = g_hub_gate_forced;
+}
+
 static void hub_host_frame(int step, int here) {
     static int was_here;
     if (here >= 0) was_here = here;  // a load keeps the last answer
@@ -939,14 +982,44 @@ static void arena_flag_check(void) {
     if (two_flag(ARENA_FLAG_FIGHT, 0, 0) == 1 && two_flag(ARENA_FLAG_SCENARIO_DUEL, 0, 0) == 0)
         two_flag(ARENA_FLAG_FIGHT, 1, 0), logf("arena: flag %d was left on (no duel running): put off", ARENA_FLAG_FIGHT);
 }
+// Quit to the title screen (owner, 0.4.0: an Arena search was still running after the title and back): every search
+// and session of ours ends there. Play state +0xd8 == 4 is the title list (Deck 0.4.0, 19:22:02: "play mode 4" with
+// block 00000000 as the game left the session from 0xc42c03). Once per title visit.
+static void title_reset_check(void) {
+    char *pd = *(char **)(g_base + 0x3c078d0);
+    int title = pd && !IsBadReadPtr(pd + 0xd8, 1) && (unsigned char)pd[0xd8] == 4;
+    static int was;
+    if (title == was) return;
+    was = title;
+    if (!title) return;
+    char what[200];
+    snprintf(what, sizeof what, "arena state %d role %d, search %d (join %d), party %d (summon %d), hub session %d, leave pending %d",
+             g_arena, g_arena_role, g_searching, g_join, g_party, g_summon_only, g_hub_hosting, g_stop_pending != 0);
+    if (g_arena || g_arena_role) arena_stop("quit to the title screen", 0);  // flag 10003209 back, effects, level, its search
+    if (g_searching) toggle_search("quit to the title screen");
+    if (g_party) party_end("quit to the title screen");
+    if (g_hub_hosting) {  // as hub_host_frame ends it
+        g_hub_hosting = 0;
+        if (host_test_leave()) g_stop_pending = GetTickCount();
+        else if (g_network_on && !g_searching) set_network(0);
+        g_lobby = 0;
+    }
+    g_invasion_pending = 0;
+    clear_notices();
+    logf("menu: all searches reset (%s)", what);
+}
 static void hub_frame(int step) {
+    title_reset_check();
+    static DWORD gate_next;
+    if (!g_hub_gate2_ok && (int)(GetTickCount() - gate_next) >= 0) gate_next = GetTickCount() + 1000, hub_init_gate2_install();
     arena_flag_check();
     int here = hub_here();
     arena_rocks_shown(here);  // the spectator rocks: hidden in the hub, shown in a duel (always built)
     arena_fade_frame();       // also after a duel ended (the fade back after the table)
     int tests = setting(S_HUB_HOST) || setting(S_HUB_JOIN) || setting(S_HUB_DUEL) || setting(S_HUB_FIRE_TEST) || setting(S_HUB_ROCK_PROBE);
-    if (!tests && !g_arena && !g_arena_role) return;
+    if (!tests && !g_arena && !g_arena_role && !g_hub_hosting) return;  // a session still up goes in hub_host_frame
     hub_host_frame(step, here);
+    hub_gate_log();
     if ((tests || g_debug_log) && (here == 1 || g_hub_hosting || (hub_join_mode() && g_join == 4))) hub_watch(step);  // diagnostics
     hub_join_frame(here);
     hub_fire_frame(here);
