@@ -8,14 +8,14 @@
 
 enum { S_LOOT_TEST, S_DEBUG_LOG, S_NO_HOST, S_TEST_LEVEL, S_FLAG_LOG, S_MAP_DUMP, S_MAP_GROUP, S_ONE_REGION, S_BOSS_FLOW, S_REVIVE_HITS, S_ULT_PVP, S_PARTY, S_SLOT_TEST,
        S_VOICE, S_VOICE_KEY, S_VOICE_TEAM_KEY, S_VOICE_RANGE, S_VOICE_VOLUME, S_VOICE_PAD, S_VOICE_TEAM_PAD, S_VOICE_LOOPBACK,
-       S_VOICE_LEVEL, S_VOICE_DUCK, S_VOICE_DUCK_AMOUNT, S_HUB_HOST, S_HUB_JOIN, S_HUB_DUEL, S_HUB_FIRE_TEST, S_HUB_ROCK_PROBE, S_ARENA_SOLO, S_ARENA_WORLD, SETTINGS_COUNT };
+       S_VOICE_LEVEL, S_VOICE_DUCK, S_VOICE_DUCK_AMOUNT, S_HUB_HOST, S_HUB_JOIN, S_HUB_DUEL, S_HUB_FIRE_TEST, S_HUB_ROCK_PROBE, SETTINGS_COUNT };
 static const char *const SETTING_NAMES[SETTINGS_COUNT] = {"loot-test",
                                                           "debug-log", "no-host", "test-level", "flag-log",
                                                           "map-dump", "map-group", "one-region", "boss-flow", "revive-hits", "ult-pvp", "party", "slot-test",
                                                           "voice", "voice-key", "voice-team-key", "voice-range", "voice-volume",
                                                           "voice-pad", "voice-team-pad", "voice-loopback",
                                                           "voice-level", "voice-duck", "voice-duck-amount",
-                                                          "hub-host", "hub-join", "hub-duel", "hub-fire-test", "hub-rock-probe", "arena-solo", "arena-world"};
+                                                          "hub-host", "hub-join", "hub-duel", "hub-fire-test", "hub-rock-probe"};
 // Settings whose value is free text (not true / false or a number): read with settings_text, skipped by settings_parse.
 // voice-mute: players never heard, Steam names or 17-digit Steam ids, separated by commas.
 // hub-fire-dx / -dy / -dz: the hub fire ring's offset from the Shore point in metres (signed, the hub map's own x / y / z);
@@ -30,10 +30,11 @@ static const char *const SETTING_TEXT[] = {"voice-mute", "hub-fire-dx", "hub-fir
 // map-pair-a / -b: every map is a Mountaintop + Rotted Woods map now (decision 35). no-circle: to be redone. ally: the
 // menu's "team" choice joins as an ally now. challenge-bosses: the challenge always needs 6 bosses and the special one.
 // map / pair: the five maps are all in every build and the pattern decides (owner, 2026-11-21). variant-test, pack-test:
-// their measurements became the pairs' far halves and map screen packs. hub-rocks: the spectator rocks are always built.)
+// their measurements became the pairs' far halves and map screen packs. hub-rocks: the spectator rocks are always built.
+// arena-world: the Arena entry is always the island duel (0.5.0); arena-solo: the hub Arena's solo duel went with it.)
 static const char *const SETTING_RETIRED[] = {"pair", "map", "variant-test", "pack-test", "team-test", "slow-time", "full-sync", "no-sprint", "show-ping", "show-counts",
                                                "rain-hooks-legacy", "ally", "no-rain", "two-regions", "map-test-control", "map-region", "map-pair-a", "map-pair-b", "no-circle",
-                                               "challenge-bosses", "hub-rocks"};
+                                               "challenge-bosses", "hub-rocks", "arena-world", "arena-solo"};
 // Settings that take a whole number 0..999 instead of true / false (0 = off).
 static int setting_is_number(int i) { return i == S_TEST_LEVEL || i == S_MAP_GROUP || i == S_ONE_REGION || i == S_BOSS_FLOW || i == S_ULT_PVP || i == S_PARTY ||
                                          (i >= S_VOICE_KEY && i <= S_VOICE_TEAM_PAD) || i == S_VOICE_LEVEL || i == S_VOICE_DUCK_AMOUNT; }

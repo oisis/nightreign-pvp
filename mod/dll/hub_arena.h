@@ -729,32 +729,6 @@ static void arena_stop(const char *why, int cancelled) {
     clear_notices();
     if (cancelled) notice(11);
 }
-static void arena_start(void) {
-    if (hub_here() != 1) return (void)logf("arena: not in the Roundtable Hold: not started");
-    if (g_searching) toggle_search("Arena chosen");
-    if (g_party) party_end("Arena chosen");
-    if (g_stop_pending) finish_pending_stop(1);
-    g_arena_tick = GetTickCount(), g_arena_lost = g_arena_theirs = 0;
-    clear_notices();
-    if (setting(S_ARENA_SOLO)) {
-        g_arena_role = 3;
-        logf("arena: arena-solo (test): the duel alone, no opponent search");
-        arena_duel_begin("arena-solo");
-        return;
-    }
-    g_arena_role = 2, g_arena = ARENA_SEARCH;
-    join_test_start();
-    g_searching = 1;
-    lobby_search_reset();
-    set_network(1);
-    g_arena_from = g_list_count;
-    notice(10);
-    logf("arena: searching for an opponent (our lobbies with proto arena; network %s)", g_network_on ? "up" : "NOT up");
-}
-static void arena_toggle(void) {
-    if (g_arena || g_arena_role) arena_stop("cancelled by the player", 1);
-    else arena_start();
-}
 // The copies on the Shore (hub-rocks, entity ids from hub-rocks.txt) are shown only during a duel: the event
 // instruction 2005[3] "Change Asset Enable State" (bank 2005 0x1405950e0, case 3) calls 0x1405f49e0(&entity, state) and
 // 0x1405f4b60(&entity, state) with the entity id as is (0x1405df4c0 changes it only on small maps); both true once the

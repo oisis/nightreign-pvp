@@ -120,7 +120,7 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131208, "You won 3 of 3 rounds\nYou won the duel", "Wygrane rundy: 3 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
 };
 #define OUR_TEXT_COUNT (sizeof OUR_TEXT / sizeof *OUR_TEXT)
-// arena-world builds only (0.4.3-arena7, the island duel): the countdown banners (FeTextEffectParam rows ARENA_TEXT_ROW
+// The island duel (0.4.3-arena7): the countdown banners (FeTextEffectParam rows ARENA_TEXT_ROW
 // + 10.., after the ten above) and the joiner's notice when the host's world is gone mid-duel
 static const struct { u32 id; const char *english, *polish; } AW_TEXT[] = {
     {131209, "3", "3"},
@@ -1107,7 +1107,7 @@ static buf param_insert_range(buf p, int template_id, int first_id, u32 n, u64 s
 #define FE_TEXT_PARAM "\\FeTextEffectParam.param"
 #define ARENA_TEXT_ROW 9600
 #define ARENA_TEXT_COUNT 10
-static buf arena_text_rows(buf p, int count) {  // count: ARENA_TEXT_COUNT, + AW_COUNT_ROWS with arena-world (the countdown)
+static buf arena_text_rows(buf p, int count) {  // count: ARENA_TEXT_COUNT + AW_COUNT_ROWS (the island duel's countdown)
     buf cur = bnd4_copy(p);
     for (int i = 0; cur.p && i < count; i++) {
         u8 *row = NULL;
@@ -2472,7 +2472,7 @@ static int build_regulation(const char *game_dir) {
     } else {
         hub_rock_hits(bundle);
         int fte_index = bnd4_find(bundle, FE_TEXT_PARAM);
-        buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index), ARENA_TEXT_COUNT + (g_set[S_ARENA_WORLD] ? AW_COUNT_ROWS : 0)) : (buf){0};
+        buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index), ARENA_TEXT_COUNT + AW_COUNT_ROWS) : (buf){0};
         if (!fte.p) logf_("The game's FeTextEffectParam looks different than expected: the Arena's result banners are left out");
         // effectEndurance stays -1 (the template's): until removed; death removes it
         team_row[0x16D] = 16;                // changeTeamType 16
@@ -3013,7 +3013,7 @@ static int build_text(const char *game_dir, buf bhd, const char *bdt, const char
             static u8 wide[OUR_TEXT_COUNT][512], aw_wide[AW_TEXT_COUNT][512];
             for (size_t i = 0; i < OUR_TEXT_COUNT; i++)
                 fmg_set(&dst, OUR_TEXT[i].id, wide[i], utf8_to_utf16(polish ? OUR_TEXT[i].polish : OUR_TEXT[i].english, wide[i]));
-            for (size_t i = 0; g_set[S_ARENA_WORLD] && i < AW_TEXT_COUNT; i++)
+            for (size_t i = 0; i < AW_TEXT_COUNT; i++)
                 fmg_set(&dst, AW_TEXT[i].id, aw_wide[i], utf8_to_utf16(polish ? AW_TEXT[i].polish : AW_TEXT[i].english, aw_wide[i]));
             buf table = fmg_write(&dst), patched = bnd4_replace(bundle, target, table), dcx = dcx_write(patched);
             snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "msg" SEP "%s" SEP "menu_dlc01.msgbnd.dcx", g_app, lang);
@@ -3830,7 +3830,7 @@ static int build_pair_halves(const char *game_dir) {
     rsa_use(DATA0_N, DATA0_E);
     if (!bhd.p || memcmp(bhd.p, "BHD5", 4)) return logf_("pair: data2 could not be read"), 0;
     int ok = build_woods_objects(game_dir, bhd, bdt_path);
-    if (ok && g_set[S_ARENA_WORLD]) ok = build_arena_world(game_dir, bhd, bdt_path);
+    if (ok) ok = build_arena_world(game_dir, bhd, bdt_path);
     for (g_pair = 0; ok && g_pair < 4; g_pair++)
         for (int east = 0; ok && east < 2; east++)
             if (two_pair()->halves >> east & 1) ok = compose_one_half(game_dir, bhd, bdt_path, east);
@@ -4618,7 +4618,7 @@ int core_build(const char *game_dir) {
     // BUILD_FORMAT: bump when the set of files the launcher builds changes.
     snprintf(stamp, sizeof stamp, "%016llx%016llx", (unsigned long long)fnv1a64(enc.p, enc.n),
              (unsigned long long)(fnv1a64(dll.p, dll.n) + BUILD_FORMAT +
-                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53) + ((u64)(g_set[S_ARENA_WORLD] != 0) << 55)));
+                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53)));
     free(dll.p);
     buf old_stamp = read_file(stamp_path);
     int same = old_stamp.n == 32 && !memcmp(old_stamp.p, stamp, 32);
@@ -4656,7 +4656,7 @@ int core_build(const char *game_dir) {
     ok = ok && build_icons(game_dir, bhd, bdt_path, 'h') && build_icons(game_dir, bhd, bdt_path, 'l');
     if (ok && one_region()) remove_two_region_map(), logf_("one-region (test): region %d only, no two-region map", one_region());
     else if (ok) ok = build_two_region_map(game_dir, bhd, bdt_path);
-    if (ok && g_set[S_ARENA_WORLD]) ok = build_arena_map(game_dir, bhd, bdt_path);
+    if (ok) ok = build_arena_map(game_dir, bhd, bdt_path);
     if (ok && build_boss_deaths(game_dir, bhd, bdt_path) < BOSS_DEATHS_MIN)
         ok = 0, logf_("The game's event scripts look different than expected (too few boss deaths). The game may have been updated; the mod needs an update too.");
     if (ok && !build_camp_scripts(game_dir, bhd, bdt_path))
@@ -4913,7 +4913,7 @@ int core_selftest(void) {
         short v[SETTINGS_COUNT];
         char bad[96];
         static const short want[SETTINGS_COUNT] = {-1, 0, -1, 15, -1, -1, 3, -1, -1, -1, 250, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                                   -1, -1, -1, -1, -1, -1, -1};
+                                                   -1, -1, -1, -1, -1};
         int good = settings_parse(t, sizeof t - 1, v, bad, sizeof bad) == 4 && !memcmp(v, want, sizeof v) &&
                    !strcmp(bad, "nope = true, loot-test = yes, one-region = 1000, boss-flow = 3");
         char bad2[8];

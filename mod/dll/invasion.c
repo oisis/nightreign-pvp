@@ -52,7 +52,7 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define RVA_BOSS_ITEM_DTOR        0x8dad70  // void (buf*)
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
-#define ARENA_ROW                 103       // "Arena": a 1v1 duel on the hub's Shore (arena.h)
+#define ARENA_ROW                 103       // "Arena": the 1v1 island duel (arena_world.h, arena_duel.h)
 #define ARENA_BLOCK               0x3c2a2780u  // arena-world (test): m60_42_39_80, the plate and seal at the island's north-west corner (arena_world.h)
 
 static char log_path[MAX_PATH];
@@ -722,9 +722,9 @@ static void hook_map_load(void) {
 #define MULTIPLAY_WHITE     0         // multiplay type 0, as in the run with Seamless Co-op
 static int g_host_test;  // 0 off, 1 waiting for the network, 2 create called, 3 skipped
 static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hold is wanted (hub_arena.h)
-// Arena (the menu's Target list row ARENA_ROW, hub_arena.h): state, a start request seen, role 1 host / 2 joiner. The
-// arena runs on the hub-host / hub-join paths; the test settings keep them for diagnostics.
-static int g_arena, g_arena_pending, g_arena_role;
+// The hub Arena (hub_arena.h, the 1v1 on the hub's Shore): state, role 1 host / 2 joiner. Since 0.5.0 the menu's Arena
+// is the island duel (arena_duel.h); the hub Arena is reached only through the hub-host / hub-join test settings.
+static int g_arena, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
 // arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
@@ -4046,7 +4046,7 @@ static void log_start(char *ctrl, int step) {
 #define TEXT_OFFLINE        131194    // "You are offline: no host can be found"
 #define TEXT_ARENA_SEARCHING 131195   // "Searching for an opponent..."
 #define TEXT_ARENA_CANCELLED 131196   // "Arena search cancelled"
-#define TEXT_AW_OPPONENT_LEFT 131212  // "Your opponent has left the Arena" (launcher: arena-world builds only)
+#define TEXT_AW_OPPONENT_LEFT 131212  // "Your opponent has left the Arena" (launcher AW_TEXT)
 static char *summon_queue(void) {
     char *menu = *(char **)(g_base + RVA_MENU_MAN_PTR);
     return menu ? menu + MENU_MAN_SUMMON_QUEUE : NULL;
@@ -7796,13 +7796,6 @@ static void step_hook(void *ctrl, void *time, int step) {
             logf("summon: the start that called the search off (%s) set back to None", STEP_NAMES[step]);
             return;
         }
-        if (g_arena_pending) {  // the menu's Arena: no expedition; the arena starts (or is called off) from the hub
-            g_arena_pending = 0;
-            ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
-            logf("arena: the expedition start (%s) set back to None", STEP_NAMES[step]);
-            arena_toggle();
-            return;
-        }
         if (g_arena) arena_stop("an expedition is starting", 0);
         if (g_invasion_pending) {
             void **vt = *(void ***)ctrl;
@@ -7820,7 +7813,6 @@ static void step_hook(void *ctrl, void *time, int step) {
     } else {  // the idle step runs every frame in the Roundtable Hold
         if (g_party == PARTY_PENDING || g_party == PARTY_GUEST_WAIT || g_party == PARTY_HOST_CREATE) party_frame(ctrl);
         if (g_invasion_pending && GetTickCount() - g_request_tick > 300) toggle_search("machine stayed idle");
-        if (g_arena_pending && GetTickCount() - g_request_tick > 300) g_arena_pending = 0, arena_toggle();
         if ((g_aw_entry & 1) && GetTickCount() - g_request_tick > 300) aw_entry_start();
         if (g_aw_entry == 2 && aw_entry_idle(ctrl)) return;  // the island host search's answer (arena_duel.h)
         if (g_summon_stop && GetTickCount() - g_request_tick > 300) g_summon_stop = 0, logf("summon: the machine stayed idle after the call-off");
@@ -7862,12 +7854,11 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
-    g_arena_world = arena && setting(S_ARENA_WORLD);  // arena-world (test): the Arena entry starts a solo expedition of one tile
+    g_arena_world = arena;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
     if (choice == 1 || g_arena_world) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
-    g_arena_pending = arena && !g_arena_world;
     if (g_arena_world) aw_entry_request();  // arena-world: a search for an island host first (arena_duel.h)
     else if (g_aw_entry || g_aw_role) aw_cancel("another target chosen", 0);
     g_summon_stop = 0;
