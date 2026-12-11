@@ -87,7 +87,7 @@ jobs:
               END { flush() }'
             else echo "- First test release"; fi
           } > notes.md
-          gh release create "v$V" "$@" --target "$GITHUB_SHA" --title "$V" --prerelease --notes-file notes.md
+          gh release create "v$V" "$@" --target "$GITHUB_SHA" --title "$V" --notes-file notes.md
 
       # Announces the release on Discord. Needs the repository secret DISCORD_WEBHOOK (the channel's
       # webhook URL); without it the step does nothing. A failed announcement does not fail the build.
