@@ -158,7 +158,7 @@ static void aw_weapons_raise(char *pd, int target) {
 // 0x1406a04f0(gaitem manager *(0x143c131c8), &tmp, id, 1), 0x1406c1b90 (move), 0x1401f0160 (EquipGameData::
 // AddInventoryEquip) -> inventory index, 0x1401f3430(pd+0x1d8, slot, index, 0, 1), 0x1406c1c80 (release).
 // Equip the 6 hand weapons of keep where the slot holds another id (keep[i] valid), as 0x1402057b0 equips; logged.
-static int aw_equip_kept(char *pd, const unsigned keep[6], const char *why) {
+static int aw_equip_kept(char *pd, const unsigned keep[6], const char *why, int refresh) {  // refresh 0: in a map load (no live character)
     char *gm = *(char **)(g_base + 0x3c131c8), line[600];  // arena7: 300 cut the 6th slot's part off the log
     size_t n = 0;
     int added = 0;
@@ -176,7 +176,7 @@ static int aw_equip_kept(char *pd, const unsigned keep[6], const char *why) {
         if (n + 48 < sizeof line) n += snprintf(line + n, sizeof line - n, " (kept: index %d, now %u)", idx, aw_weapon_id(pd, i));
     }
     char *me = local_player();
-    if (added && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+    if (added && me && refresh) ((void (*)(char *))(g_base + 0x66eff0))(me);
     logf("arena-world: %s (gaitem manager %s): hand weapons wanted -> found:%s; %d equipped again; now %u %u %u %u %u %u", why, gm ? "there" : "NOT there",
          line, added, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2), aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
     return added;
@@ -189,7 +189,22 @@ static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     if (!on) return (void)logf("arena-world: the start's loadout reset ran (init %u), not an Arena start: left as the game's", init_id);
     char why[64];
     snprintf(why, sizeof why, "the start's loadout reset (init %u)", init_id);
-    aw_equip_kept(pd, keep, why);
+    aw_equip_kept(pd, keep, why, 1);
+}
+// The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
+// the flask line "set at 200ed7" is inside it): GameDataMan::Reset_forEnterIngameTutorial 0x140200af0 (void; the player
+// data from GameDataMan +8), called only by 0x1406afa60 (0x1406afa6a), which the map request 0x140c27870 calls for the
+// requested play modes 1..3 (0x140c27992 / 0x140c279ba: an expedition's load, the host's and a joiner's alike; mode 0,
+// the hub, goes to 0x1406afc10). It empties the inventory and equips the class's loadout again, as 0x140202aa0 does. For
+// an arena-world load the hand weapons from before are equipped again after it, without the character refresh (the
+// world's character is made from the player data after the load).
+static void aw_enter_reset_hook(void) {
+    char *pd = aw_pd();
+    unsigned keep[6] = {0};
+    int on = g_arena_world && pd;
+    for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    ((void (*)(void))(g_base + 0x200af0))();
+    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
 // equipped again once back in the Roundtable Hold (3 s after our character is there) wherever a slot holds another id.
@@ -209,7 +224,7 @@ static void aw_hub_restore_frame(void) {  // every frame out of the island (aren
     char *pd = aw_pd();
     if ((int)(GetTickCount() - since) < 3000 || !pd) return;
     g_aw_hub_restore = 0, since = 0;
-    aw_equip_kept(pd, g_aw_hub_weapons, "back in the Roundtable Hold: the hub's loadout from before the Arena");
+    aw_equip_kept(pd, g_aw_hub_weapons, "back in the Roundtable Hold: the hub's loadout from before the Arena", 1);
 }
 
 // --- The duel ---------------------------------------------------------------------------------------------------------

@@ -735,6 +735,7 @@ static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the i
 #define AW_PROTO "arena-world"
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id);  // arena_duel.h
 static void aw_cancel(const char *why, int shown);                  // arena_duel.h
+static void aw_enter_reset_hook(void);                              // arena_duel.h
 static int hub_host_mode(void) { return setting(S_HUB_HOST) || g_arena_role == 1; }
 static int hub_join_mode(void) { return setting(S_HUB_JOIN) || g_arena_role == 2; }
 static int hub_duel_mode(void) { return setting(S_HUB_DUEL) || g_arena_role != 0; }
@@ -3459,6 +3460,7 @@ static void hook_acceptance(void) {
     hook_call(0xb4c54e, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (SingleSetup, mode 2)");
     hook_call(0xb4c679, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (SingleSetup)");
     hook_call(0xb4c778, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (HeroReSelectWait)");
+    hook_call(0x6afa6a, 0x200af0, (void *)aw_enter_reset_hook, "arena-world: the map load's loadout reset");
     hook_call(0x5e7ff6, 0x6ab300, (void *)tile_flag_space_hook, "two-regions: tile flag space");
     hook_call(0x627dba, 0x645db0, (void *)sb_erase_hook, "two-regions: small-base erase");
     hook_call(0x628ab2, 0x6427b0, (void *)sb_insert_hook, "two-regions: small-base insert");
