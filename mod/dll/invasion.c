@@ -53,9 +53,7 @@ static int *g_cap_hp;  // the HUD's per-slot last HP (capacity.h), zeroed at eve
 #define RVA_BOSS_ITEM_DTOR        0x8dad70  // void (buf*)
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
-#define ARENA_ROW                 103       // "Arena": the 1v1 island duel (arena_world.h, arena_duel.h)
-#define TEAM_ROW                  104       // "Team Arena (2v2)": between two forts (arena_team.h)
-#define TEAM3_ROW                 105       // "Team Arena (3v3)"
+#define ARENA_ROW                 103       // "Arena": the island duel, or the Team Arena by the Arena type (arena_duel.h, arena_team.h)
 #define ARENA_BLOCK               0x3c2a2780u  // arena-world (test): m60_42_39_80, the plate and seal at the island's north-west corner (arena_world.h)
 
 static char log_path[MAX_PATH];
@@ -3775,8 +3773,8 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
     preselect_invasion(grid);
     // Our entries: Invasion (101), then Play as a summon (102). The second builder (_CreateBossList_Debug, 0x9e9b60)
     // may already list them; a missing one is appended.
-    static const int OURS[5] = {INVASION_ROW, SUMMON_ROW, ARENA_ROW, TEAM_ROW, TEAM3_ROW};
-    for (int k = 0; k < 5; k++) {
+    static const int OURS[3] = {INVASION_ROW, SUMMON_ROW, ARENA_ROW};
+    for (int k = 0; k < 3; k++) {
         char *b0 = *(char **)(list + 0x10), *e0 = *(char **)(list + 0x18);
         int has = 0;
         for (char *it = b0; b0 && it + 0x28 <= e0; it += 0x28) has |= *(int *)(it + 0x10) == OURS[k];
@@ -3788,13 +3786,13 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
         ((void *(*)(void *, int, unsigned char, unsigned char))(g_base + RVA_BOSS_ITEM_CTOR))(item, OURS[k], 0, 0);
         ((void (*)(void *, void *))(g_base + RVA_BOSS_ITEM_PUSH))(list, item);
         ((void (*)(void *))(g_base + RVA_BOSS_ITEM_DTOR))(item);
-        logf("target list: row %d (%s) added", OURS[k], k == 4 ? "Team Arena 3v3" : k == 3 ? "Team Arena 2v2" : k == 2 ? "Arena" : k ? "Play as a summon" : "Invasion");
+        logf("target list: row %d (%s) added", OURS[k], k == 2 ? "Arena" : k ? "Play as a summon" : "Invasion");
     }
     char *begin = *(char **)(list + 0x10), *end = *(char **)(list + 0x18);
     unsigned count = begin && end >= begin ? (unsigned)((end - begin) / 0x28) : 0;
     // Our entries go first (user's choice), Invasion then Play as a summon: each is rotated to the front, the
     // summon first. Items are plain data (vtable, id, flags, param row), safe to move as bytes.
-    for (int k = 4; k >= 0; k--)
+    for (int k = 2; k >= 0; k--)
         for (unsigned i = 1; i < count; i++)
             if (*(int *)(begin + i * 0x28 + 0x10) == OURS[k]) {
                 char ours[0x28];
@@ -3958,57 +3956,82 @@ static void hook_players_option(void) {
     else logf("players option: cannot patch the constructor");
 }
 
-// --- "No. of Password Players": the row is left out ------------------------------------------------
+// --- "No. of Password Players" becomes "Arena type" (teams6, owner: one Arena entry, its type in this tab) -----------
 //
-// MatchingDialog's constructor 0x1409f1960 adds its rows one after another (0x1409f0470 and others): a row's place
-// and widget come from its index (the grid at dialog +0xde8, 0x140781b00). In the usual layout (0x140f8be90 false):
-// 0 Number of Players, 1 team session, 2 (0x14092ae10), 3 password, 4 No. of Password Players (add at 0x1409f35ab),
-// 5..9 group passwords (icon "Item_%d_0/Widgets/TextInput/Icon" at index i+5, 0x1409f387a), 10 the optional +0x4a
-// row (only when [+0x3df8]+0x1d1). We skip the add at 0x1409f35ab and the icon index becomes i+4. The dialog's own
-// code reads the cursor (grid +0xd4, 0x140781a50) at the sites below and compares it with fixed old indices (2, 3,
-// 4, 5..9 with -5 for the group-password slots, 10); there the cursor is given back in the old numbering (>= 4 ->
-// +1). Every other user of the grid (input, drawing, rows by index) sees the real rows. The other layout (add at
-// 0x1409f2562) is left as the game builds it. request +0x48 keeps the value the game holds; our team ignores it.
-static const unsigned MD_CURSOR_SITES[] = {0x9f7995, 0x9f79a6, 0x9f79b7, 0x9f7af0, 0x9f7b46, 0x9f7f91, 0x9f8251,
-                                           0x9f899c, 0x9f8bad, 0x9f8bbe, 0x9f99b0, 0x9facbc, 0x9fae27, 0x9faf18};
-static char *g_md_without_row;  // the dialog built without the row
-static int md_cursor_old(char *grid) {
-    int i = *(int *)(grid + 0xd4);
-    return grid == g_md_without_row + 0xde8 && i >= 4 ? i + 1 : i;
-}
-static void *md_skip_row(char *dialog) {  // in place of 0x1409f0470 for the No. of Password Players row
-    g_md_without_row = dialog;
-    logf("menu: \"No. of Password Players\" row left out");
-    return dialog;
-}
-static void *md_other_layout_row(char *dialog, void *a, void *b, void *c, void *d, void *e, void *f, unsigned long long g) {
-    if (g_md_without_row == dialog) g_md_without_row = NULL;
-    return ((void *(*)(char *, void *, void *, void *, void *, void *, void *, unsigned long long))(g_base + 0x9f0470))(dialog, a, b, c, d, e, f, g);
-}
-static void hook_password_players_row(void) {
-    unsigned char *icon = (unsigned char *)g_base + 0x9f387a;
-    int ok = !memcmp(icon, "\x44\x8d\x4b\x05", 4);
-    unsigned sites[2] = {0x9f35ab, 0x9f2562};
-    for (int i = 0; i < 2; i++) {
-        int rel = (int)(0x9f0470 - (sites[i] + 5));
-        ok = ok && g_base[sites[i]] == (char)0xE8 && !memcmp(g_base + sites[i] + 1, &rel, 4);
+// MatchingDialog's constructor 0x1409f1960 adds row 4 at 0x1409f35ab: 0x1409f0470(dialog, label (menu text 130002, the
+// immediate of 0x1409f3540), value byte* (request +0x48), option list, ..., the "disabled?" lambda (vtable 0x142c5f7c8,
+// its call 0x1409f7e00 -> 0x1409f91c0: no password, or not three players), the change lambda (0x1409f8ad0: the chosen
+// item's byte to the value pointer, then 0x1409f98f0 saves the request's bytes)). The option list is a
+// ComboItemList<MENU_MATCHING_KEYWORD_SCOPE,2> (0x1409f5480: items of 0x50 bytes, vtable 0x142c5f208, +8 the value
+// byte, +0x10 the text made by 0x1405bea10 from 0x1407ac800's menu text; vtable 1 count, 2..5 item by index). The row's
+// controller (0x1409f1100) keeps the value pointer at +0xa40 and copies the list to +0xa50 (0x1409f0d20 at 0x1409f132a).
+// Ours: the value pointer is g_arena_type (request +0x48 keeps the game's value), the label 131217, the controller's list
+// gets a vtable copy whose count is 3 and whose items are ours (1v1 0, 2v2 2, 3v3 3; texts 131218..131220, made at the
+// first use: the language of that moment), and the row is never disabled (0x1409f7e00 -> xor al,al; ret: the lambda is
+// this row's only). The help line (0x1409faca0 for row 4: 701002 / 701011 / 701012 by password and +0x48) has our text
+// in all three (launcher). The other layout's row (0x1409f2562) stays the game's. The choice starts at 1v1 every game.
+static unsigned char g_arena_type;  // the Arena entry's type: 0 1v1, 2 2v2, 3 3v3 (fill_context_hook)
+static _Alignas(16) char g_at_items[3][0x50];
+static int g_at_items_ready;
+static void **g_at_list_vt, **g_at_game_list_vt;  // ours (past its RTTI slot), the game's
+static char *g_at_list;  // the controller's list of the row being built (0x1409f132a), until its vtable is ours
+static int at_list_ours(char *list) { return !IsBadReadPtr(list - 0x10, 8) && *(unsigned char **)(list - 0x10) == &g_arena_type; }
+static unsigned at_list_count(char *list) { return at_list_ours(list) ? 3 : ((unsigned (*)(char *))g_at_game_list_vt[1])(list); }
+static char *at_list_item(char *list, int i) {
+    if (!at_list_ours(list)) return ((char *(*)(char *, int))g_at_game_list_vt[2])(list, i);
+    if (!g_at_items_ready) {
+        static const int TEXT[3] = {131218, 131219, 131220}, VALUE[3] = {0, 2, 3};
+        for (int k = 0; k < 3; k++) {
+            _Alignas(16) char text[0x100] = {0};
+            void *t = ((void *(*)(char *, int))(g_base + 0x7ac800))(text, TEXT[k]);
+            *(void **)g_at_items[k] = g_base + 0x2c5f208, g_at_items[k][8] = (char)VALUE[k];
+            ((void (*)(char *, void *))(g_base + 0x5bea10))(g_at_items[k] + 0x10, t);
+            ((void (*)(char *))(g_base + 0x78ba00))(text);
+        }
+        g_at_items_ready = 1;
+        logf("menu: Arena type: the three options made (texts %d..%d)", TEXT[0], TEXT[2]);
     }
-    for (unsigned i = 0; i < sizeof MD_CURSOR_SITES / sizeof *MD_CURSOR_SITES; i++) {
-        int rel = (int)(0x781a50 - (MD_CURSOR_SITES[i] + 5));
-        ok = ok && g_base[MD_CURSOR_SITES[i]] == (char)0xE8 && !memcmp(g_base + MD_CURSOR_SITES[i] + 1, &rel, 4);
-    }
+    return g_at_items[i < 0 ? 0 : i > 2 ? 2 : i];
+}
+static void *md_list_copy(char *list, char *from) {  // 0x1409f0d20 at 0x1409f132a: the controller's copy of the list
+    void *r = ((void *(*)(char *, char *))(g_base + 0x9f0d20))(list, from);
+    if (at_list_ours(list)) g_at_list = list;
+    return r;
+}
+static void *md_arena_type_row(char *dialog, void *label, void *value, void *list, void *a, void *b, void *c, unsigned long long d) {
+    (void)value;
+    g_at_list = NULL;
+    void *r = ((void *(*)(char *, void *, void *, void *, void *, void *, void *, unsigned long long))(g_base + 0x9f0470))(
+        dialog, label, &g_arena_type, list, a, b, c, d);
+    if (g_at_list && *(void ***)g_at_list == g_at_game_list_vt) *(void ***)g_at_list = g_at_list_vt;
+    logf("menu: \"Arena type\" row (value %d): %s", g_arena_type, g_at_list ? "our three options" : "its list NOT found: the game's options");
+    g_at_list = NULL;
+    return r;
+}
+static void hook_arena_type_row(void) {
+    unsigned char *label = (unsigned char *)g_base + 0x9f3540, *dis = (unsigned char *)g_base + 0x9f7e00;
+    g_at_game_list_vt = (void **)(g_base + 0x2c5f260);
+    int ok = !memcmp(label, "\xba\xd2\xfb\x01\x00", 5) && !memcmp(dis, "\x48\x8b\x49\x08\xe9", 5) && g_at_game_list_vt[1] == g_base + 0x9fb990;
+    void **vt = ok ? (void **)near_alloc(9 * sizeof(void *)) : NULL;
     DWORD old;
-    if (!ok || !VirtualProtect(icon, 4, PAGE_EXECUTE_READWRITE, &old)) {
-        logf("menu: password players row: code not as expected, row kept");
+    if (!vt || !VirtualProtect(label, 16, PAGE_EXECUTE_READWRITE, &old)) {
+        logf("menu: Arena type row: code not as expected, the row is left as the game's");
         return;
     }
-    icon[3] = 4;
-    VirtualProtect(icon, 4, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), icon, 4);
-    for (unsigned i = 0; i < sizeof MD_CURSOR_SITES / sizeof *MD_CURSOR_SITES; i++)
-        hook_call(MD_CURSOR_SITES[i], 0x781a50, (void *)md_cursor_old, "menu: dialog cursor (old row numbers)");
-    hook_call(0x9f2562, 0x9f0470, (void *)md_other_layout_row, "menu: password players row (other layout, kept)");
-    hook_call(0x9f35ab, 0x9f0470, (void *)md_skip_row, "menu: password players row (left out)");
+    *(unsigned *)(label + 1) = 131217;
+    VirtualProtect(label, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), label, 16);
+    if (VirtualProtect(dis, 3, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(dis, "\x30\xc0\xc3", 3);  // xor al,al; ret: never disabled
+        VirtualProtect(dis, 3, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), dis, 3);
+    }
+    memcpy(vt, g_at_game_list_vt - 1, 9 * sizeof(void *));  // RTTI pointer, six methods, two spare slots
+    vt[1 + 1] = (void *)at_list_count;
+    vt[1 + 2] = vt[1 + 3] = vt[1 + 4] = vt[1 + 5] = (void *)at_list_item;
+    g_at_list_vt = vt + 1;
+    hook_call(0x9f132a, 0x9f0d20, (void *)md_list_copy, "menu: Arena type: the controller's list copy");
+    hook_call(0x9f35ab, 0x9f0470, (void *)md_arena_type_row, "menu: Arena type row (No. of Password Players)");
 }
 
 // --- entry -----------------------------------------------------------------------------------------
@@ -7896,7 +7919,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     // fall back on the chosen rows, where the game itself looks at the last one for its special row.
     int row = cursor_row(g_dialog);
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
-    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, team = row == TEAM_ROW ? 2 : row == TEAM3_ROW ? 3 : 0, arena = row == ARENA_ROW || team,
+    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, team = arena ? g_arena_type : 0,
         ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
     g_arena_world = arena;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
@@ -7941,7 +7964,7 @@ static unsigned char online_check_hook(char *request) {
     unsigned *begin = *(unsigned **)(request + REQ_ROWS_BEGIN), *end = *(unsigned **)(request + REQ_ROWS_BEGIN + 8);
     size_t count = begin && end >= begin ? (size_t)(end - begin) : 0;
     for (size_t i = 0; i < count && i < 64; i++)
-        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW || begin[i] == ARENA_ROW || begin[i] == TEAM_ROW || begin[i] == TEAM3_ROW) return 1;
+        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW || begin[i] == ARENA_ROW) return 1;
     if (request[REQ_PLAYERS_CHOICE] <= 1) return 1;  // Team / Solo + invaders: our own session over Steam, never the server
     return ((unsigned char (*)(void))(g_base + RVA_IS_ONLINE))();
 }
@@ -8006,7 +8029,7 @@ static void *button_text_hook(void *out, int id, char *dialog) {
     int row = cursor_row(dialog);
     if (row == INVASION_ROW) id = g_searching ? TEXT_CANCEL_INVASION : TEXT_BEGIN_INVASION;
     else if (row == SUMMON_ROW) id = g_party && g_summon_only ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;
-    else if (row == ARENA_ROW || row == TEAM_ROW || row == TEAM3_ROW) id = g_arena ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;  // "Cancel search" / "Begin search"
+    else if (row == ARENA_ROW) id = g_arena ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;  // "Cancel search" / "Begin search"
     return ((void *(*)(void *, int))(g_base + RVA_MENU_TEXT_CTOR))(out, id);
 }
 static void hook_button_text(void) {
@@ -8153,7 +8176,7 @@ static DWORD WINAPI run(LPVOID self) {
         hook_target_list();
         hook_map_load();
         hook_players_option();
-        hook_password_players_row();
+        hook_arena_type_row();
         hook_expedition_start();
         hook_offline_check();
         hook_network_flow();

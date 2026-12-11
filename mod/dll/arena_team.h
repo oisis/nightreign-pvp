@@ -1,6 +1,7 @@
 // Team Arena (0.5.1-teams1/2; owner 2026-12-11): 2v2 or 3v3 on the tile m60_42_39_60 (launcher build_team_tile: fort A,
 // the seaside fort with its bridge, north-east; fort B on its hill south-west; a bridge from fort A's gate to fort B's;
-// the ground AEG584_904 between; no enemy, no event, no generator spot on it). The menu's Team Arena entries (row 104 2v2, 105 3v3) start it the Arena's way
+// the ground AEG584_904 between; no enemy, no event, no generator spot on it). The Arena entry with the Arena type 2v2 / 3v3
+// (teams6: the MatchingDialog's row in place of "No. of Password Players", invasion.c) starts it the Arena's way
 // (arena_duel.h: the island host search, else host the island), with the lobby proto "arena-team2" / "arena-team3"
 // (a 2v2 never meets a 3v3); the host takes 3 / 5 joiners (lobby_mark), each joins as the Arena's joiner does. 3v3
 // takes the 6-player session of capacity.h (5 remote slots; the session limit 6 only then: session_players_max).

@@ -105,8 +105,8 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131195, "Searching for an opponent...", "Szukanie przeciwnika..."},
     {131196, "Arena search cancelled", "Anulowano szukanie przeciwnika"},
     {131197, "Arena", "Arena"},
-    {131198, "A duel on the Shore of the Roundtable Hold, three rounds.\nBoth fighters at level 15.",
-             "Pojedynek na Wybrze\xc5\xbcu Twierdzy, trzy rundy.\nObaj walcz\xc4\x85" "cy na poziomie 15."},
+    {131198, "Three rounds, every fighter at level 15.\nArena type: 1v1 on the Shore, 2v2 or 3v3 between two forts.",
+             "Trzy rundy, ka\xc5\xbc" "dy walcz\xc4\x85" "cy na poziomie 15.\nRodzaj areny: 1 na 1 na Wybrze\xc5\xbcu, 2 na 2 lub 3 na 3 mi\xc4\x99" "dzy fortami."},
     // the result banners (FeTextEffectParam rows ARENA_TEXT_ROW.., text = these, in order)
     {131199, "Round 1 won (1:0)", "Runda 1 wygrana (1:0)"},
     {131200, "Round 1 lost (0:1)", "Runda 1 przegrana (0:1)"},
@@ -127,16 +127,20 @@ static const struct { u32 id; const char *english, *polish; } AW_TEXT[] = {
     {131210, "2", "2"},
     {131211, "1", "1"},
     {131212, "Your opponent has left the Arena", "Przeciwnik opu\xc5\x9b" "ci\xc5\x82 Aren\xc4\x99"},
-    // the team arena's menu entry (NightBossMenuParam TEAM_ROW; ids free in the game's CL_MenuText: 131150..131151 is its
-    // last group there)
-    {131213, "Team Arena (2v2)", "Arena dru\xc5\xbcynowa (2 na 2)"},
-    {131214, "Two against two between two forts, three rounds.\nEvery fighter at level 15.",
-             "Dw\xc3\xb3" "ch na dw\xc3\xb3" "ch mi\xc4\x99" "dzy dwoma fortami, trzy rundy.\nKa\xc5\xbc" "dy walcz\xc4\x85" "cy na poziomie 15."},
-    {131215, "Team Arena (3v3)", "Arena dru\xc5\xbcynowa (3 na 3)"},
-    {131216, "Three against three between two forts, three rounds.\nEvery fighter at level 15.",
-             "Trzech na trzech mi\xc4\x99" "dzy dwoma fortami, trzy rundy.\nKa\xc5\xbc" "dy walcz\xc4\x85" "cy na poziomie 15."},
+    // the Arena type (teams6: the MatchingDialog's row in place of "No. of Password Players", the DLL's g_arena_type): its
+    // label and options (ids free in the game's CL_MenuText; 131213..131216 were the Team Arena rows 104 / 105, gone)
+    {131217, "Arena type", "Rodzaj areny"},
+    {131218, "1v1", "1 na 1"},
+    {131219, "2v2", "2 na 2"},
+    {131220, "3v3", "3 na 3"},
 };
 #define AW_TEXT_COUNT (sizeof AW_TEXT / sizeof *AW_TEXT)
+// The Arena type row's help line (CL_LineHelp, same bundle): the game shows 701002, 701011 or 701012 there by the password
+// and its own +0x48 value; all three get it.
+#define LINE_HELP_FMG "\\CL_LineHelp.fmg"
+static const u32 LINE_HELP_IDS[3] = {701002, 701011, 701012};
+static const char *const LINE_HELP[2] = {"Arena type for the Arena entry: 1v1 on the Shore of the Roundtable Hold, 2v2 or 3v3 between two forts.",
+                                         "Rodzaj areny dla pozycji Arena: 1 na 1 na Wybrze\xc5\xbcu Twierdzy, 2 na 2 lub 3 na 3 mi\xc4\x99" "dzy dwoma fortami."};
 #define AW_COUNT_ROWS 3  // the countdown: rows ARENA_TEXT_ROW + 10.. with texts 131209..
 // Our item's texts (item_dlc01.msgbnd: GoodsName / GoodsInfo / GoodsCaption, id = the goods id). The caption names no
 // boss: it is the same on all five maps (owner, 2026-11-21).
@@ -908,15 +912,11 @@ static const u8 REGULATION_KEY[32] = {
 #define TEMPLATE_ROW 100
 #define INVASION_ROW 101
 #define SUMMON_ROW 102
-#define ARENA_ROW 103  // "Arena": a 1v1 duel on the hub's Shore (the invasion row's icons)
+#define ARENA_ROW 103  // "Arena": 1v1 on the island, 2v2 / 3v3 between two forts by the DLL's Arena type (the invasion row's icons)
 #define ROW_CHANGE_COUNT 5
 static const int ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131160}, {131151, 131161}, {41812, 41813}, {300, 5}, {130, 0}};
 static const int SUMMON_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131175}, {131151, 131176}, {41812, 41815}, {300, 6}, {130, 0}};
 static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41813}, {300, 7}, {130, 0}};
-#define TEAM_ROW 104   // "Team Arena (2v2)": between two forts (the invasion row's icons, sorted after the Arena)
-#define TEAM3_ROW 105  // "Team Arena (3v3)"
-static const int TEAM_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131213}, {131151, 131214}, {41812, 41813}, {300, 8}, {130, 0}};
-static const int TEAM3_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131215}, {131151, 131216}, {41812, 41813}, {300, 9}, {130, 0}};
 #define FIRST_LARGE_ICON 41820  // row 0's largeBossIconId, to find the field
 #define LARGE_ICON 41814         // the invasion row's large icon; the summon row's is 41816
 
@@ -2445,7 +2445,7 @@ static int build_regulation(const char *game_dir) {
     if (memcmp(dcx, "DCX", 3) || memcmp(dcx + 0x28, "ZSTD", 4) || csize > enc.n - 16 - 0x4C)
         return free(enc.p), logf_("regulation.bin is not in the expected format"), 0;
     buf bundle = {xalloc((size_t)usize + (1 << 17)), usize};
-    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, param3 = {0}, param4 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
+    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
     int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, cw_index = -1, aet_index = -1, ae_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
     buf variation = {0};
     u8 *team_row = NULL, *ally_row = NULL;
@@ -2453,9 +2453,7 @@ static int build_regulation(const char *game_dir) {
         logf_("regulation.bin could not be unpacked");
     } else if ((index = bnd4_find(bundle, TARGET_PARAM)) < 0 || !(param1 = param_add_row(bnd4_file(bundle, index), INVASION_ROW, ROW_CHANGES, LARGE_ICON)).p ||
                !(param2 = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p ||
-               !(param3 = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p ||
-               !(param4 = param_add_row(param3, TEAM_ROW, TEAM_ROW_CHANGES, LARGE_ICON)).p ||
-               !(param = param_add_row(param4, TEAM3_ROW, TEAM3_ROW_CHANGES, LARGE_ICON)).p) {
+               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p) {
         logf_("The game's Target list looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if ((sp_index = bnd4_find(bundle, SPEFFECT_PARAM)) < 0 ||
                !(speffect = param_insert_sorted(bnd4_file(bundle, sp_index), SPEFFECT_TEMPLATE, SPEFFECT_TEAM_ROW,
@@ -2536,7 +2534,7 @@ static int build_regulation(const char *game_dir) {
         ok = write_file(path, out.p, out.n);
         free(out.p);
     }
-    free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param3.p); free(param4.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
+    free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
     free(goods.p); free(shop.p); free(variation.p); free(cw.p); free(aet.p);
     for (int t = 0; t < 4; t++) free(maps[t].p);
     return ok;
@@ -3029,10 +3027,23 @@ static int build_text(const char *game_dir, buf bhd, const char *bdt, const char
                 fmg_set(&dst, OUR_TEXT[i].id, wide[i], utf8_to_utf16(polish ? OUR_TEXT[i].polish : OUR_TEXT[i].english, wide[i]));
             for (size_t i = 0; i < AW_TEXT_COUNT; i++)
                 fmg_set(&dst, AW_TEXT[i].id, aw_wide[i], utf8_to_utf16(polish ? AW_TEXT[i].polish : AW_TEXT[i].english, aw_wide[i]));
-            buf table = fmg_write(&dst), patched = bnd4_replace(bundle, target, table), dcx = dcx_write(patched);
-            snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "msg" SEP "%s" SEP "menu_dlc01.msgbnd.dcx", g_app, lang);
-            ok = write_file(path, dcx.p, dcx.n);
-            free(table.p); free(patched.p); free(dcx.p);
+            buf table = fmg_write(&dst), patched = bnd4_replace(bundle, target, table), help_table = {0}, helped = {0};
+            int help = bnd4_find(patched, LINE_HELP_FMG);
+            fmg hd = {0};
+            if (help < 0 || !fmg_parse(bnd4_file(patched, help), &hd)) {
+                ok = 0, logf_("%s: unexpected text bundle layout (no line help)", lang);
+            } else {
+                static u8 help_wide[1024];
+                size_t n = utf8_to_utf16(LINE_HELP[polish], help_wide);
+                for (int i = 0; i < 3; i++) fmg_set(&hd, LINE_HELP_IDS[i], help_wide, n);
+                help_table = fmg_write(&hd), helped = bnd4_replace(patched, help, help_table);
+                buf dcx = dcx_write(helped);
+                snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "msg" SEP "%s" SEP "menu_dlc01.msgbnd.dcx", g_app, lang);
+                ok = write_file(path, dcx.p, dcx.n);
+                free(dcx.p);
+            }
+            free(hd.e);
+            free(table.p); free(patched.p); free(help_table.p); free(helped.p);
         }
         free(dst.e);
     }

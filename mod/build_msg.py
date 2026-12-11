@@ -52,8 +52,8 @@ OUR_TEXT = {
         131195: ("Searching for an opponent...", "Szukanie przeciwnika..."),
         131196: ("Arena search cancelled", "Anulowano szukanie przeciwnika"),
         131197: ("Arena", "Arena"),
-        131198: ("A duel on the Shore of the Roundtable Hold, three rounds.\nBoth fighters at level 15.",
-                 "Pojedynek na Wybrzeżu Twierdzy, trzy rundy.\nObaj walczący na poziomie 15."),
+        131198: ("Three rounds, every fighter at level 15.\nArena type: 1v1 on the Shore, 2v2 or 3v3 between two forts.",
+                 "Trzy rundy, każdy walczący na poziomie 15.\nRodzaj areny: 1 na 1 na Wybrzeżu, 2 na 2 lub 3 na 3 między fortami."),
         131199: ("Round 1 won (1:0)", "Runda 1 wygrana (1:0)"),
         131200: ("Round 1 lost (0:1)", "Runda 1 przegrana (0:1)"),
         131201: ("Round 2 won (2:0)", "Runda 2 wygrana (2:0)"),
@@ -64,6 +64,17 @@ OUR_TEXT = {
         131206: ("You won 1 of 3 rounds\nYou lost the duel", "Wygrane rundy: 1 z 3\nPrzegrałeś pojedynek"),
         131207: ("You won 2 of 3 rounds\nYou won the duel", "Wygrane rundy: 2 z 3\nWygrałeś pojedynek"),
         131208: ("You won 3 of 3 rounds\nYou won the duel", "Wygrane rundy: 3 z 3\nWygrałeś pojedynek"),
+        # The Arena type: the MatchingDialog's row in place of "No. of Password Players" (the DLL's g_arena_type)
+        131217: ("Arena type", "Rodzaj areny"),
+        131218: ("1v1", "1 na 1"),
+        131219: ("2v2", "2 na 2"),
+        131220: ("3v3", "3 na 3"),
+    },
+    # The Arena type row's help line: the game shows one of these three there (by the password and its own value)
+    "CL_LineHelp.fmg": {
+        i: ("Arena type for the Arena entry: 1v1 on the Shore of the Roundtable Hold, 2v2 or 3v3 between two forts.",
+            "Rodzaj areny dla pozycji Arena: 1 na 1 na Wybrzeżu Twierdzy, 2 na 2 lub 3 na 3 między dwoma fortami.")
+        for i in (701002, 701011, 701012)
     },
 }
 

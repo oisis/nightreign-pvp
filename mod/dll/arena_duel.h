@@ -52,11 +52,11 @@ static void aw_cancel(const char *why, int shown) {
     clear_notices();
     if (shown) notice(11);
 }
-static void aw_entry_request(int team) {  // fill_context_hook: the Arena entry, or the Team Arena's (arena_team.h)
+static void aw_entry_request(int team) {  // fill_context_hook: the Arena entry; team = the Arena type (0 1v1, 2 / 3 the Team Arena)
     int again = g_aw_entry == 2 && g_searching;
     g_aw_entry = again ? 3 : 1;
     if (!again) g_at = team;
-    if (!again && team) {  // test: team-test-size = 1 makes both Team Arena entries 1v1 (the host A, one joiner B)
+    if (!again && team) {  // test: team-test-size = 1 makes the 2v2 / 3v3 types 1v1 on the forts (the host A, one joiner B)
         char path[MAX_PATH], text[4096];
         next_to_dll(path, sizeof path, "test-settings.toml");
         FILE *f = fopen(path, "rb");
