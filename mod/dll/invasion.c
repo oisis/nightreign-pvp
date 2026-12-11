@@ -2117,7 +2117,25 @@ static unsigned long long mark_write(char *module, unsigned long long a, void *b
     mark_log("%s: mark write on %s (%p, NpcParam %d)", where, chr_who(v), (void *)v, v && !IsBadReadPtr(v + 0x68, 4) ? *(int *)(v + 0x68) : -1);
     return ((unsigned long long (*)(char *, unsigned long long, void *, unsigned long long))(g_base + 0x488840))(module, a, b, c);
 }
-static unsigned long long mark_write_hit(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "hit"); }
+// teams7: a mark on another player made by our hit. 0x140488840 keeps a mark only where 0x140519ef0 says the victim's
+// map block is ours and else sends 0x7d kind 0 to that block's owner: a player has neither (handle ffffffff ..., dev.96
+// 22:17:36), so the mark was kept nowhere, while the marked-part bonus is decided where the hit is (0x4885f0 in the damage
+// calculation; PvP hits on the attacker's machine). Here it is done as the owner branch does it (0x1404888dd..0x1404889b5):
+// the mark on our copy of the victim (0x1404886a0(module, part, value), what a received kind 1 does at 0x140520627) and
+// 0x7d kind 1 to every member (0x140df24d0: victim handle, attacker handle, kind, part, value at +0x14).
+static unsigned long long mark_write_hit(char *m, unsigned long long part, void *atk, unsigned long long value) {
+    char *v = m ? ((char *(*)(void *))(g_base + 0x42c120))(m) : NULL, *me = local_player(), *net = *(char **)(g_base + 0x3c21ec8);
+    if (v && me && net && v != me && !IsBadReadPtr(v, 0x80) && chr_is_player(v) && atk && !IsBadReadPtr(atk, 8) &&
+        *(unsigned long long *)atk == *(unsigned long long *)(me + 0x78)) {
+        unsigned char buf[0x18] = {0};
+        memcpy(buf, v + 0x78, 8), memcpy(buf + 8, atk, 8), buf[0x10] = 1, buf[0x11] = (unsigned char)part, *(unsigned short *)(buf + 0x14) = (unsigned short)value;
+        ((void (*)(char *, unsigned char, short))(g_base + 0x4886a0))(m, (unsigned char)part, (short)value);
+        ((void (*)(char *, int, void *, int))(g_base + 0xdf24d0))(net, 0x7d, buf, 0x18);
+        mark_log("hit: mark on another player kept here and sent to every member (part %u, value %d)", (unsigned)(part & 0xff), (short)value);
+        return 0;
+    }
+    return mark_write(m, part, atk, value, "hit");
+}
 static unsigned long long mark_write_recv(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "packet 0x7d"); }
 static unsigned long long mark_send_hook(void *wcm, unsigned *handle, unsigned long long type, unsigned char *buf, unsigned long long size) {
     mark_log("packet 0x%llx sent (to the owner of handle %08x %08x; %llu bytes, kind %u)", type & 0xffffffff, handle ? handle[0] : 0, handle ? handle[1] : 0,
