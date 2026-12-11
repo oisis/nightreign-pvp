@@ -1875,6 +1875,48 @@ static int gold_hit(char *hit, int kind, int id, int *weapon) {
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
     return 0;
 }
+// The Executor's beast charges its owner's art gauge (teams8, owner). The game's gain from a hit (0x43d260 at 0x43e2e6,
+// 0x14048bb90) asks for the attacker to be the local PlayerIns (0x1403d4180), so the beast (NpcParam 100000, a character
+// of its own) never charges it, on players or NPCs, though its rows (AtkParam_Npc 10100..10990) carry
+// ultimateChargeCorrection 100. An NPC's hit on a player is worked out on the victim's machine, so the victim tells the
+// owner: in the Arena, a hit by another's beast on our player that the game would credit (0x14052f780 no damage, hit
+// +0x2c1 bit 3: not) goes out as packet 0x7d (0x140df24d0, to every member) of our own kind BEAST_GAUGE_KIND, which the
+// game's reader skips (kinds 0..2, 0x1405205eb). Every member reads it in mark_recv_hook; the one whose beast
+// (CSChrMajyuuModule [[me+0x1b8]+0x190], vtable 0x142c13008, 0x140457e50) has that handle works out the amount as the
+// game does for its own hit, 0x1406cc030 over the fields it reads (+0x40 row, +0x44 kind, +0x190 weapon: our right hand
+// weapon, the beast has none and no weapon gives 0; +0x25c), and adds it: 0x14048bb90(our gauge [[me+0x1b8]+0x148]).
+#define BEAST_GAUGE_KIND 0x4e
+static void diag_ult_gain(char *ult, float amount);
+static char *aw_pd(void);
+static unsigned aw_weapon_id(char *pd, int i);
+static char *our_beast(char **ult) {
+    char *me = local_player(), **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    int ok = mods && !IsBadReadPtr(mods, 0x198);
+    char *mj = ok ? *(char **)((char *)mods + 0x190) : NULL;
+    *ult = ok ? *(char **)((char *)mods + 0x148) : NULL;
+    return mj && !IsBadReadPtr(mj, 0x18) && *(void **)mj == g_base + 0x2c13008 ? ((char *(*)(char *))(g_base + 0x457e50))(mj) : NULL;
+}
+static void beast_gauge_send(char *beast, char *hit) {  // victim side: another's beast hit our player
+    static int lines;
+    char *net = *(char **)(g_base + 0x3c21ec8), *ult;
+    if (beast == our_beast(&ult) || !net) return;
+    int skip = ((unsigned char (*)(char *))(g_base + 0x52f780))(hit) || (hit[0x2c1] & 8);
+    if (lines < 40) lines++, logf("diag ult: a beast's hit on us (AtkParam %d kind %d)%s", *(int *)(hit + 0x40), *(int *)(hit + 0x44), skip ? ": no gain by the game's tests" : ": sent to its owner");
+    if (skip) return;
+    unsigned char buf[0x18] = {0};
+    memcpy(buf, beast + 0x78, 8), memcpy(buf + 8, hit + 0x40, 4), memcpy(buf + 0xc, hit + 0x25c, 4), buf[0x10] = BEAST_GAUGE_KIND, buf[0x11] = (unsigned char)*(int *)(hit + 0x44);
+    ((void (*)(char *, int, void *, int))(g_base + 0xdf24d0))(net, 0x7d, buf, 0x18);
+}
+static void beast_gauge_recv(unsigned char *buf) {  // owner side
+    static int lines;
+    char *ult, *beast = our_beast(&ult), *me = local_player(), *pd = aw_pd();
+    int ours = beast && memcmp(beast + 0x78, buf, 8) == 0;
+    if (lines < 40) lines++, logf("diag ult: a beast's hit reported (AtkParam %d)%s", *(int *)(buf + 8), ours ? ": our beast, credited" : ": not our beast");
+    if (!ours || !ult || !me || !pd) return;
+    _Alignas(16) char h[0x300] = {0};
+    memcpy(h + 0x40, buf + 8, 4), *(int *)(h + 0x44) = buf[0x11], *(int *)(h + 0x190) = (int)aw_weapon_id(pd, 0), memcpy(h + 0x25c, buf + 0xc, 4);
+    diag_ult_gain(ult, ((float (*)(char *, char *))(g_base + 0x6cc030))(h, *(char **)(me + 0x190)));
+}
 static void player_hit_hook(char *module, long long *attacker, char *hit) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     char *att = NULL;
@@ -1893,6 +1935,8 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
     ((void (*)(char *, long long *, char *))(g_base + RVA_PLAYER_HIT_RECV))(module, attacker, hit);
     g_gold_hit.on = 0;
+    if (g_arena_world && att && victim == local_player() && !IsBadReadPtr(att, 0x80) && *(int *)(att + 0x68) == 100000 && !IsBadReadPtr(hit, 0x2c4))
+        beast_gauge_send(att, hit);
     static int dlines;
     if (dkind && dlines < 400 && (g_diag_pvp || our_speffect_active(att) == 1 || our_speffect_active(victim) == 1) && !diag_seen(att, victim, did, 500)) {
         char a[96], v[96];
@@ -2180,7 +2224,8 @@ static int mark_recv_hook(void *sm, int type, unsigned char *buf, int size) {
     if (n == 0x18) {
         char hex[49];
         for (int i = 0; i < 24; i++) sprintf(hex + 2 * i, "%02x", buf[i]);
-        mark_log("packet 0x7d received: %s (kind %u)", hex, buf[0x10]);
+        if (buf[0x10] == BEAST_GAUGE_KIND) beast_gauge_recv(buf);
+        else mark_log("packet 0x7d received: %s (kind %u)", hex, buf[0x10]);
     } else if (n) mark_log("packet 0x7d read with %d bytes (not 24): skipped by the game", n);
     return n;
 }
