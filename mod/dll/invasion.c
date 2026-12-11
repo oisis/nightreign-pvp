@@ -5977,56 +5977,64 @@ static int speffect_on(char *chr, unsigned id) {
     ((void (*)(void *, unsigned))(g_base + RVA_SPEFFECT_ROW))(&ref, id);
     return effect_entry_of(chr, ref.row) != NULL;
 }
-// Companions (teams6, owner: hero skills and ultimates in PvP). The attacker's machine decides a hit by the teams of
-// attacker and target (0x436370 -> 0x52cb90, table 0x398d410). A player's NPC companions keep their NpcParam team: the
-// Executor's beast (NpcParam 100000, teamType 1) and the Revenant's spirits (137030000 / 143400000 / 149610000, teamType
-// 47) are Friend to a host (1 / 2), so an invader's never hit it. They take the owner's team 16 (our team effect 90071610)
-// while the owner has it; nobody has it outside an invasion or the Arena, so PvE is unchanged.
-//  - the beast: its player's CSChrMajyuuModule (vtable 0x142c13008, modules [chr+0x1b8] +0x190) holds the other one's
-//    handle at +0x10 (0x140457e50 gives the character); for every player in our world, so the remote ones' too;
-//  - the spirits: no owner link is known, so on their own machine only: the local player's ones, found in the game's
-//    pass over every character (ChrFinder -> 0x1405186a0, our df_chr_pass_hook; WCM+0x17558 = -1 asks for it, every 3 s
-//    while the local player has team 16), owned here by the game's own test 0x140519ef0(WCM, handle from 0x140282970).
+// Companions (teams6/7, owner: hero skills and ultimates in PvP). A player's NPC companions keep their NpcParam team:
+// the Executor's beast (NpcParam 100000, teamType 1) and the Revenant's spirits (137030000 / 143400000 / 149610000,
+// teamType 47) are Friend to a host (1 / 2) and Enemy to team 16. So a team-16 player's (our team effect 90071610)
+// companions take team 6 instead: Enemy to 1 / 2 and Friend to 16 and to itself in both relation tables (attack
+// 0x398d410, enemy 0x399a120); the other side's companions need nothing (1 / 47 are Enemy to 16 already). Nobody has
+// team 16 outside an invasion or the Arena, so PvE is unchanged.
+//  - teams6 put our effect 90071610 on them: 0x3c7fd0(chr, id, 0) in a session applies only on the machine that controls
+//    the character (0x3c80a0 returns at 0x3c8a16 otherwise), and team 16 is Enemy to the owner's own 16 in a duel. Its
+//    "owned here" test 0x140519ef0 is not ownership (summons: player slot 0 or ours) and tagged others' spirits ours.
+//  - every machine changes its own copy (hits by an NPC on a player are decided on the victim's machine, against its
+//    copy; a player's on the companion on the attacker's): the base team ChrIns+0x74 through the game's setter
+//    0x1403d77c0 (refused while it is 5), the team read 0x1403d1b30 takes it while no team effect is on the character.
+//  - the companions of a player are found in the summon pool WCM+0x9af0 (60 slots, 0x1404ae340): 0x1404ac790(pool,
+//    player number, kind 0..9), the player number as the game takes it (0x14066c6f0: PlayerIns+0x5a0 -> +8; the beast's
+//    0x140457957): the beast kind 3, the spirits from 4. Each one's own base team is put back once its player no
+//    longer has team 16 (kept here by character).
+#define COMPANION_TEAM 6
 static int companion_npc(char *c) {
     int id = c && !IsBadReadPtr(c + 0x68, 4) ? *(int *)(c + 0x68) : -1;
     return id == 100000 || id == 137030000 || id == 143400000 || id == 149610000;
 }
-static void companion_team(char *c, const char *why) {
-    if (speffect_on(c, TEAM_TEST_SPEFFECT)) return;
-    ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(c, TEAM_TEST_SPEFFECT, 0);
-    unsigned char team = 0;
-    ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &team);
-    logf("companions: NpcParam %d (%p) takes team 16 (%s): its team now %u; Revenant spirit effects on it 705060 %d 705070 %d 705080 %d",
-         *(int *)(c + 0x68), (void *)c, why, team, speffect_on(c, 705060), speffect_on(c, 705070), speffect_on(c, 705080));
-}
-static void companion_pass(char *c) {  // df_chr_pass_hook: every character, when the game re-applies its correction
-    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
-    if (!wcm || !me || c == me || !companion_npc(c) || our_speffect_active(me) != 1) return;
-    unsigned long long h = 0;
-    ((void *(*)(char *, void *))(g_base + 0x282970))(c, &h);
-    if (((unsigned char (*)(char *, void *))(g_base + 0x519ef0))(wcm, &h)) companion_team(c, "ours: owned here");
-}
-static void companion_frame(void) {  // step hook, every frame
+static void companion_frame(void) {  // step hook (in an expedition), once a second
     static DWORD next;
+    static struct { char *c; unsigned char team; } was[16];
     if ((int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 1000;
-    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN);
     void **set = wcm ? (void **)(wcm + 0x9a40) : NULL;
-    if (!me || !set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return;
+    if (!set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16) || IsBadReadPtr(wcm + 0x9af0, 0x20)) return;
     void **vt = *(void ***)set;
     int count = ((int (*)(void *))vt[0])(set);
     for (int k = 0; k < count && k < 8; k++) {
-        char *p = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k), **mods, *m, *b;
-        if (!p || IsBadReadPtr(p, 0x200) || our_speffect_active(p) != 1) continue;
-        mods = !IsBadReadPtr(p + 0x1b8, 8) ? *(char ***)(p + 0x1b8) : NULL;
-        m = mods && !IsBadReadPtr((char *)mods + 0x190, 8) ? *(char **)((char *)mods + 0x190) : NULL;
-        if (!m || IsBadReadPtr(m, 0x18) || *(void **)m != g_base + 0x2c13008) continue;
-        b = ((char *(*)(char *))(g_base + 0x457e50))(m);
-        if (b && b != p && !IsBadReadPtr(b, 0x200) && companion_npc(b)) companion_team(b, p == me ? "our beast" : "another player's beast");
+        char *p = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k);
+        char *gd = p && !IsBadReadPtr(p, 0x5a8) ? *(char **)(p + 0x5a0) : NULL;
+        unsigned pn = gd && !IsBadReadPtr(gd + 8, 4) ? *(unsigned *)(gd + 8) : ~0u;
+        if (pn > 3) continue;  // the pool has slots for players 0..3
+        int want = our_speffect_active(p) == 1;
+        for (int kind = 0; kind < 10; kind++) {
+            char *c = ((char *(*)(char *, unsigned, int))(g_base + 0x4ac790))(wcm + 0x9af0, pn, kind);
+            if (!c || IsBadReadPtr(c, 0x200) || !companion_npc(c)) continue;
+            int i = 0, free = -1;
+            for (; i < 16 && was[i].c != c; i++) if (free < 0 && !was[i].c) free = i;
+            unsigned char before = (unsigned char)c[CHR_BASE_TEAM], t = COMPANION_TEAM;
+            if (want && before != COMPANION_TEAM) {
+                if (i == 16 && free >= 0) was[i = free].c = c, was[i].team = before;
+                ((void (*)(char *, unsigned char *))(g_base + 0x3d77c0))(c, &t);
+            } else if (!want && i < 16) {
+                t = was[i].team, was[i].c = NULL;
+                if (before != COMPANION_TEAM) continue;
+                ((void (*)(char *, unsigned char *))(g_base + 0x3d77c0))(c, &t);
+            } else
+                continue;
+            unsigned char now = 0;
+            ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &now);
+            logf("companions: NpcParam %d (%p; player %u%s, kind %d, controlled here %d): base team %u -> %u, team now %u", *(int *)(c + 0x68), (void *)c, pn,
+                 p == local_player() ? " (ours)" : "", kind, ((unsigned char (*)(char *))(g_base + 0x3d3fe0))(c), before, (unsigned char)c[CHR_BASE_TEAM], now);
+        }
     }
-    static DWORD pass;
-    if (our_speffect_active(me) == 1 && (int)(GetTickCount() - pass) >= 0 && !IsBadReadPtr(wcm + 0x17558, 4))
-        pass = GetTickCount() + 3000, *(int *)(wcm + 0x17558) = -1;  // the game's pass over every character next frame
 }
 // teams6 hero audit (no behaviour change): the heroes' SpEffects (700000-709999 and 5121800 Soulblood drain, 470 gravity
 // pull, 296400 spirit) gained / lost on every player of our world, 10 times a second while anyone has team 16 or in the
