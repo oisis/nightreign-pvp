@@ -30,6 +30,7 @@ static int aw_duel_frame(char *me);  // arena_duel.h: every frame on the island 
 static int aw_duel_fell(char *me);   // arena_duel.h: 1 = off the island in a duel, handled there (round lost)
 static void aw_duel_left(void);      // arena_duel.h: the island expedition is over for this machine
 static void aw_level15(const char *why);
+static void aw_hub_restore_frame(void);  // arena_duel.h: the hub's loadout back after the Arena
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
@@ -139,6 +140,7 @@ static void arena_world_frame(int in_exped) {
     if (!in_exped) {
         if (was && g_arena_world) g_arena_world = 0, aw_duel_left(), logf("arena-world: the expedition is over; normal expeditions again");
         was = 0, g_aw_state = 0;
+        aw_hub_restore_frame();
         return;
     }
     if (!g_arena_world) return;
