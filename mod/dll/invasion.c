@@ -739,8 +739,8 @@ static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the i
 #define AW_PROTO "arena-world"
 // The Team Arena (arena_team.h; 0.5.1-teams1): the same island start and search, 2v2 or 3v3 on the tile m60_42_39_60.
 // The entry under the cursor at the start request decides (row 104 2v2, 105 3v3); kept until the next Arena request.
-static int g_at;  // 0 the 1v1 Arena, else the Team Arena's team size (2 or 3)
-#define AW_ROLE_PROTO (g_at == 3 ? "arena-team3" : g_at ? "arena-team2" : AW_PROTO)
+static int g_at;  // 0 the 1v1 Arena, else the Team Arena's team size (2 or 3; 1 with team-test-size = 1)
+#define AW_ROLE_PROTO (g_at == 3 ? "arena-team3" : g_at == 1 ? "arena-team1" : g_at ? "arena-team2" : AW_PROTO)
 #define AT_JOINERS ((unsigned)(2 * g_at - 1))  // the Team Arena host's joiners
 static unsigned session_players_max(void) {  // one per remote slot plus the local player; 5 at the most but in a 3v3
     unsigned n = (unsigned)g_cap_remote + 1;

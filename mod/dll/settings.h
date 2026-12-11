@@ -22,9 +22,10 @@ static const char *const SETTING_NAMES[SETTINGS_COUNT] = {"loot-test",
 // hub-fire-renew-ms: how often each ring segment's effect is spawned again (50..30000); hub-fire-lift: metres over the ground;
 // hub-fire-layers / -layer-step: extra flames stacked above; hub-fire-rings / -ring-gap / -segments: the rings' density.
 // arena-burn-from / arena-death-at: the arena's flame damage from / death past this many metres from the centre.
+// team-test-size: 1 runs both Team Arena entries 1v1 (host team A, one joiner team B; own lobby proto "arena-team1").
 static const char *const SETTING_TEXT[] = {"voice-mute", "hub-fire-dx", "hub-fire-dy", "hub-fire-dz", "hub-fire-renew-ms", "hub-fire-lift",
                                            "hub-fire-layers", "hub-fire-layer-step", "hub-fire-rings", "hub-fire-ring-gap", "hub-fire-segments",
-                                           "arena-burn-from", "arena-death-at", "arena-wait"};
+                                           "arena-burn-from", "arena-death-at", "arena-wait", "team-test-size"};
 // Keys of settings that became fixed behaviour or were dropped; old files may still have them: skipped silently.
 // (no-rain: decision 27, the rain outside the circle never does damage. two-regions, map-test-control, map-region,
 // map-pair-a / -b: every map is a Mountaintop + Rotted Woods map now (decision 35). no-circle: to be redone. ally: the

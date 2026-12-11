@@ -54,6 +54,15 @@ static void aw_entry_request(int team) {  // fill_context_hook: the Arena entry,
     int again = g_aw_entry == 2 && g_searching;
     g_aw_entry = again ? 3 : 1;
     if (!again) g_at = team;
+    if (!again && team) {  // test: team-test-size = 1 makes both Team Arena entries 1v1 (the host A, one joiner B)
+        char path[MAX_PATH], text[4096];
+        next_to_dll(path, sizeof path, "test-settings.toml");
+        FILE *f = fopen(path, "rb");
+        size_t n = f ? fread(text, 1, sizeof text, f) : 0;
+        if (f) fclose(f);
+        if (cfg_num(text, n, "team-test-size", 0, 1, 1) == 1) g_at = 1;
+        logf("team arena: team size %d (%dv%d)%s", g_at, g_at, g_at, g_at == 1 ? ", team-test-size = 1 in the test settings" : "");
+    }
     logf("arena-world: the %s entry: %s%s%s", g_at ? "Team Arena" : "Arena", again ? "chosen again while the search runs: it is called off"
                                                    : "an island host is searched for first (proto ", again ? "" : AW_ROLE_PROTO,
          again ? "" : "); none: this player starts the island and hosts");
