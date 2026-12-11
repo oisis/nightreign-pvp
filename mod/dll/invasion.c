@@ -1820,6 +1820,31 @@ static int chr_hp(char *c) {
     char **m = c && !IsBadReadPtr(c + 0x1b8, 8) ? *(char ***)(c + 0x1b8) : NULL;
     return m && *m && !IsBadReadPtr(*m + 0x140, 4) ? *(int *)(*m + 0x140) : -1;
 }
+// teams6 hero audit (no behaviour change): a hero's skill (AtkParam_Pc 600000000-699999999), ultimate (ult_row) or companion
+// (Executor beast, Revenant spirits) hit between players / companions, on the attacker's machine at the can-hit gate
+// 0x436370 ("diag can-hit") and where the player's damage module takes it ("diag skill hit"), at most 400 lines each.
+static int g_diag_pvp;  // diag_fx_frame: a player of our world has team 16, or the Arena
+static const char *skill_row_kind(int kind, int id, char *att) {
+    if (kind == 1 && id >= 600000000 && id < 700000000) return "skill";
+    if (ult_row(kind, id)) return "ultimate";
+    return att && companion_npc(att) ? "companion" : NULL;
+}
+static int diag_seen(void *a, void *b, int id, DWORD ms) {  // 1 when this attacker / target / row was logged in the last ms
+    static struct { void *a, *b; int id; DWORD at; } ring[32];
+    static unsigned next;
+    DWORD now = GetTickCount();
+    for (int i = 0; i < 32; i++)
+        if (ring[i].a == a && ring[i].b == b && ring[i].id == id && now - ring[i].at < ms) return 1;
+    ring[next % 32].a = a, ring[next % 32].b = b, ring[next % 32].id = id, ring[next % 32].at = now, next++;
+    return 0;
+}
+static const char *chr_who(char *c);
+static void chr_desc(char *c, char *out, size_t n) {
+    unsigned char team = 0;
+    if (c) ((unsigned char *(*)(void *, unsigned char *))(g_base + 0x3d1b30))(c, &team);  // RVA_CHR_TEAM
+    if (c && companion_npc(c)) snprintf(out, n, "companion NpcParam %d (team %u, ours %d)", *(int *)(c + 0x68), team, our_speffect_active(c));
+    else snprintf(out, n, "%s (team %u, ours %d)", chr_who(c), team, c ? our_speffect_active(c) : -1);
+}
 static void player_hit_hook(char *module, long long *attacker, char *hit) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     char *att = NULL;
@@ -1831,7 +1856,16 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int n = g_settings[S_ULT_PVP], d0 = pvp ? *(int *)(hit + 0x280) : 0, hp0 = pvp ? chr_hp(victim) : 0;
     float f0 = pvp ? *(float *)(hit + 0x144) : 0;
     if (ult && n > 0 && n != 100) *(int *)(hit + 0x280) = (int)((long long)d0 * n / 100), *(float *)(hit + 0x144) = f0 * (float)n / 100.0f;
+    int dk = hit && victim && att && att != victim ? *(int *)(hit + 0x44) : -1, did = dk >= 0 ? *(int *)(hit + 0x40) : -1;
+    const char *dkind = dk >= 0 && (chr_is_player(att) || companion_npc(att)) ? skill_row_kind(dk, did, att) : NULL;
+    int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
     ((void (*)(char *, long long *, char *))(g_base + RVA_PLAYER_HIT_RECV))(module, attacker, hit);
+    static int dlines;
+    if (dkind && dlines < 400 && (g_diag_pvp || our_speffect_active(att) == 1 || our_speffect_active(victim) == 1) && !diag_seen(att, victim, did, 500)) {
+        char a[96], v[96];
+        chr_desc(att, a, sizeof a), chr_desc(victim, v, sizeof v), dlines++;
+        logf("diag skill hit: %s AtkParam_%s %d by %s on %s: damage +0x280 %d, HP %d -> %d", dkind, dk == 1 ? "Pc" : "Npc", did, a, v, dd, dhp, chr_hp(victim));
+    }
     static int others;
     if (pvp && g_debug_log && (ult || others < 10)) {
         others += !ult;
@@ -2234,6 +2268,20 @@ static unsigned char can_hit_hook(char *module, char *target, char *hit, unsigne
     unsigned char r = ((unsigned char (*)(char *, char *, char *, unsigned long long))(g_base + 0x436370))(module, target, hit, flag);
     char *attacker = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     if (!attacker || !target || IsBadReadPtr(attacker, 0x740) || IsBadReadPtr(target, 0x740)) return r;
+    static int dlines;
+    const char *dkind = attacker != target && hit && !IsBadReadPtr(hit, 0x48) && dlines < 400 && (chr_is_player(attacker) || companion_npc(attacker)) &&
+                                (chr_is_player(target) || companion_npc(target))
+                            ? skill_row_kind(*(int *)(hit + 0x44), *(int *)(hit + 0x40), attacker) : NULL;
+    if (!dkind && attacker != target && dlines < 400 && hit && !IsBadReadPtr(hit, 0x48) && chr_is_player(attacker) && companion_npc(target))
+        dkind = "player on a companion";
+    if (dkind && (g_diag_pvp || our_speffect_active(attacker) == 1 || our_speffect_active(target) == 1) &&
+        !diag_seen(attacker, target, *(int *)(hit + 0x40) ^ (int)((unsigned)r << 31), 1000)) {
+        char a[96], t[96], *row = *(char **)(hit + 0x10);
+        chr_desc(attacker, a, sizeof a), chr_desc(target, t, sizeof t), dlines++;
+        logf("diag can-hit: %s AtkParam_%s %d (target flags %02x: 1 enemies, 2 friends, 4 neutral) by %s on %s: %s", dkind,
+             *(int *)(hit + 0x44) == 1 ? "Pc" : "Npc", *(int *)(hit + 0x40), row && !IsBadReadPtr(row + 0x81, 1) ? (unsigned char)row[0x81] : 0xff, a, t,
+             r ? "may hit" : "refused");
+    }
     int hub = hub_duel_mode() && (attacker == local_player() || target == local_player());  // hub-duel: every hit by or on us
     if (!hub && target[0x710] != 1 && our_speffect_active(attacker) != 1) return r;
     static DWORD next;
@@ -3569,7 +3617,7 @@ static void hook_acceptance(void) {
         hook_call(0x674f37, 0x66f3b0, (void *)finish_down_hook, "finish test: going down");
         hook_call(0x43dac3, 0x66dec0, (void *)finish_hit_hook, "finish test: gauge hit");
         hook_call(0x674fd9, 0x509150, (void *)lone_timer_hook, "lone down: the bleed-out timer's 102120 check");
-        if ((g_settings[S_ULT_PVP] && g_settings[S_ULT_PVP] != 100) || g_debug_log) ult_pvp_install();
+        ult_pvp_install();  // teams6: always, for the "diag skill hit" lines (it only passes the hit on unless ult-pvp is set)
         rune_install();
         flask_log_install();
         hook_call(0x5186ac, 0x3c7e50, (void *)df_chr_pass_hook, "day flow: enemy tiers (correction re-apply pass)");
@@ -5929,7 +5977,8 @@ static void companion_team(char *c, const char *why) {
     ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(c, TEAM_TEST_SPEFFECT, 0);
     unsigned char team = 0;
     ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &team);
-    logf("companions: NpcParam %d (%p) takes team 16 (%s): its team now %u", *(int *)(c + 0x68), (void *)c, why, team);
+    logf("companions: NpcParam %d (%p) takes team 16 (%s): its team now %u; Revenant spirit effects on it 705060 %d 705070 %d 705080 %d",
+         *(int *)(c + 0x68), (void *)c, why, team, speffect_on(c, 705060), speffect_on(c, 705070), speffect_on(c, 705080));
 }
 static void companion_pass(char *c) {  // df_chr_pass_hook: every character, when the game re-applies its correction
     char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
@@ -5959,6 +6008,96 @@ static void companion_frame(void) {  // step hook, every frame
     static DWORD pass;
     if (our_speffect_active(me) == 1 && (int)(GetTickCount() - pass) >= 0 && !IsBadReadPtr(wcm + 0x17558, 4))
         pass = GetTickCount() + 3000, *(int *)(wcm + 0x17558) = -1;  // the game's pass over every character next frame
+}
+// teams6 hero audit (no behaviour change): the heroes' SpEffects (700000-709999 and 5121800 Soulblood drain, 470 gravity
+// pull, 296400 spirit) gained / lost on every player of our world, 10 times a second while anyone has team 16 or in the
+// Arena ("diag fx", at most 800 lines, each effect at most 4 gains per player), and the local player's HP while an enemy's
+// debuff is on it (703540 Restage, 706100 Soulblood, 705020 / 705022 Immortal March, 708100 / 708110 / 708130 Communion;
+// "diag fx hp", at most 200 lines). Rows are matched by their param row pointer (RVA_SPEFFECT_ROW).
+typedef struct { char *row; unsigned id; } fx_row;
+static int fx_cmp(const void *a, const void *b) {
+    char *x = ((const fx_row *)a)->row, *y = ((const fx_row *)b)->row;
+    return x < y ? -1 : x > y;
+}
+static unsigned fx_idx(unsigned id) { return id >= 700000 && id < 710000 ? id - 700000 : id == 5121800 ? 10000 : id == 470 ? 10001 : 10002; }
+static void diag_fx_frame(void) {
+    static fx_row rows[1200];
+    static int nrows = -1, lines, hplines;
+    static DWORD next;
+    static struct { char *who; int n, hp; unsigned ids[48]; } st[8];
+    static unsigned char gains[8][10003];
+    if ((int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 100;
+    if (nrows < 0) {
+        static const unsigned extra[] = {5121800, 470, 296400};
+        nrows = 0;
+        for (unsigned id = 700000; id < 710000 + 3 && nrows < 1200; id++) {
+            unsigned real = id < 710000 ? id : extra[id - 710000];
+            struct { char *row; unsigned id; unsigned char flag; } ref = {0};
+            ((void (*)(void *, unsigned))(g_base + RVA_SPEFFECT_ROW))(&ref, real);
+            if (ref.row) rows[nrows].row = ref.row, rows[nrows++].id = real;
+        }
+        qsort(rows, nrows, sizeof *rows, fx_cmp);
+        logf("diag fx: %d hero SpEffect rows watched", nrows);
+    }
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    void **set = wcm ? (void **)(wcm + 0x9a40) : NULL;
+    if (!me || !set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return;
+    void **vt = *(void ***)set;
+    int count = ((int (*)(void *))vt[0])(set), any = g_arena_world;
+    char *pl[8] = {0};
+    for (int k = 0; k < count && k < 8; k++) {
+        pl[k] = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k);
+        if (pl[k] && IsBadReadPtr(pl[k], 0x740)) pl[k] = NULL;
+        if (pl[k] && our_speffect_active(pl[k]) == 1) any = 1;
+    }
+    g_diag_pvp = any;
+    if (!any) return;
+    for (int k = 0; k < 8; k++) {
+        char *c = pl[k], *mod = c && !IsBadReadPtr(c + CHR_SPEFFECTS, 8) ? *(char **)(c + CHR_SPEFFECTS) : NULL;
+        unsigned cur[48];
+        int n = 0, guard = 0;
+        if (mod && !IsBadReadPtr(mod + 8, 8))
+            for (char **e = *(char ***)(mod + 8); e && guard < 512 && n < 48; e = (char **)e[7], guard++) {
+                if (IsBadReadPtr(e, 0x70)) break;
+                if (*(unsigned *)((char *)e + 0x68) & 0x800c0003) continue;
+                fx_row key = {e[0], 0}, *f = bsearch(&key, rows, nrows, sizeof *rows, fx_cmp);
+                if (f) cur[n++] = f->id;
+            }
+        if (c != st[k].who) {  // a new character in this slot: its effects now are the baseline
+            st[k].who = c, st[k].n = n, memcpy(st[k].ids, cur, n * sizeof *cur), st[k].hp = c ? chr_hp(c) : 0;
+            continue;
+        }
+        if (!c) continue;
+        char line[400] = "";
+        size_t l = 0;
+        for (int i = 0; i < n; i++) {
+            int was = 0;
+            for (int j = 0; j < st[k].n; j++) was |= st[k].ids[j] == cur[i];
+            unsigned g = fx_idx(cur[i]);  // gains: 1..4 logged, 5 = no longer logged (gain and loss)
+            if (!was && gains[k][g] < 4 && l < sizeof line - 16) gains[k][g]++, l += snprintf(line + l, sizeof line - l, " +%u", cur[i]);
+            else if (!was) gains[k][g] = 5;
+        }
+        for (int j = 0; j < st[k].n; j++) {
+            int now = 0;
+            for (int i = 0; i < n; i++) now |= st[k].ids[j] == cur[i];
+            if (!now && gains[k][fx_idx(st[k].ids[j])] < 5 && l < sizeof line - 16) l += snprintf(line + l, sizeof line - l, " -%u", st[k].ids[j]);
+        }
+        st[k].n = n, memcpy(st[k].ids, cur, n * sizeof *cur);
+        if (l && lines < 800) {
+            char d[96];
+            chr_desc(c, d, sizeof d), lines++;
+            logf("diag fx: player %d, %s, HP %d:%s", k, d, chr_hp(c), line);
+        }
+        if (c == me) {
+            int hp = chr_hp(c), deb = 0;
+            static const unsigned DEBUFF[] = {703540, 706100, 705020, 705022, 708100, 708110, 708130};
+            for (int i = 0; i < n; i++)
+                for (unsigned j = 0; j < sizeof DEBUFF / sizeof *DEBUFF; j++) deb |= cur[i] == DEBUFF[j];
+            if (deb && hp != st[k].hp && hplines < 200) hplines++, logf("diag fx hp: our HP %d -> %d while an enemy's debuff is on us", st[k].hp, hp);
+            st[k].hp = hp;
+        }
+    }
 }
 static char *speffect_entry(char *chr, unsigned id) {  // the active entry of SpEffect id on chr, or NULL
     struct { char *row; unsigned id; unsigned char flag; } ref = {0};
@@ -7986,7 +8125,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     summon_at_host_frame();
     crash_watch_members();
     squad_count_tick();
-    if (g_in_exped) companion_frame();
+    if (g_in_exped) companion_frame(), diag_fx_frame();
     voice_frame();
     counts_tick();
     hub_frame(step);
