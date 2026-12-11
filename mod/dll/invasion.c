@@ -1863,14 +1863,12 @@ static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 
                                             {301115900, 301115915}, {301202900, 301202901}, {301504900, 301511900}, {301711900, 301711945},
                                             {302006900, 302006914}, {302106900, 302106910}, {302305900, 302305940}, {303309900, 303400002},
                                             {303400600, 303400605}, {303400900, 303400990}, {303401200, 303401202}};
+static int aw_weapon_valid(unsigned id);
+static char *aw_weapon_row(unsigned id, int *reinforced);
 static int gold_hit(char *hit, int kind, int id, int *weapon) {
     *weapon = *(int *)(hit + 0x190);
-    if (*weapon > 0) {
-        _Alignas(16) unsigned ref[16] = {0};
-        ((void (*)(unsigned *, unsigned))(g_base + 0xea7fc0))(ref, (unsigned)*weapon);
-        char *row = *(char **)(ref + 2);
-        if (row && (unsigned char)row[0x240] == 3) return 1;
-    }
+    char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
+    if (row && (unsigned char)row[0x240] == 3) return 1;
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
     return 0;
