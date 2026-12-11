@@ -4134,12 +4134,13 @@ static char *at_list_item(char *list, int i) {
     if (!at_list_ours(list)) return ((char *(*)(char *, int))g_at_game_list_vt[2])(list, i);
     if (!g_at_items_ready) {
         static const int TEXT[3] = {131218, 131219, 131220}, VALUE[3] = {0, 2, 3};
+        // the line texts are kept, never destroyed (as notice()'s): 0x14078ba00 is not their destructor (it frees a pair
+        // of them, +0x08 and +0x48, and crashed on the zeroed second half); the game destroys one inline (0x1408e9187)
+        static _Alignas(16) char text[3][0x100];
         for (int k = 0; k < 3; k++) {
-            _Alignas(16) char text[0x100] = {0};
-            void *t = ((void *(*)(char *, int))(g_base + 0x7ac800))(text, TEXT[k]);
+            void *t = ((void *(*)(char *, int))(g_base + 0x7ac800))(text[k], TEXT[k]);
             *(void **)g_at_items[k] = g_base + 0x2c5f208, g_at_items[k][8] = (char)VALUE[k];
             ((void (*)(char *, void *))(g_base + 0x5bea10))(g_at_items[k] + 0x10, t);
-            ((void (*)(char *))(g_base + 0x78ba00))(text);
         }
         g_at_items_ready = 1;
         logf("menu: Arena type: the three options made (texts %d..%d)", TEXT[0], TEXT[2]);
