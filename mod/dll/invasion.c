@@ -735,7 +735,7 @@ static int g_arena_world;
 // it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
 // Kept apart from g_arena_role, which steers the hub Arena's hub-host / hub-join paths.
 static int g_aw_role;   // 0 none, 1 island host, 2 joiner in the host's island
-static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the island host search runs
+static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the island host search runs, 3 chosen again, 4 the Nightfarer menu
 #define AW_PROTO "arena-world"
 // The Team Arena (arena_team.h; 0.5.1-teams1): the same island start and search, 2v2 or 3v3 on the tile m60_42_39_60.
 // The entry under the cursor at the start request decides (row 104 2v2, 105 3v3); kept until the next Arena request.
@@ -7881,6 +7881,7 @@ static void step_hook(void *ctrl, void *time, int step) {
         if (g_party == PARTY_PENDING || g_party == PARTY_GUEST_WAIT || g_party == PARTY_HOST_CREATE) party_frame(ctrl);
         if (g_invasion_pending && GetTickCount() - g_request_tick > 300) toggle_search("machine stayed idle");
         if ((g_aw_entry & 1) && GetTickCount() - g_request_tick > 300) aw_entry_start();
+        if (g_aw_entry == 4) aw_hero_frame();                // the Nightfarer menu before the search (arena_duel.h)
         if (g_aw_entry == 2 && aw_entry_idle(ctrl)) return;  // the island host search's answer (arena_duel.h)
         if (g_summon_stop && GetTickCount() - g_request_tick > 300) g_summon_stop = 0, logf("summon: the machine stayed idle after the call-off");
         if ((g_searching || g_arena) && notices_idle()) notice(g_aw_role || (g_arena && g_arena < 4) ? 10 : g_arena ? -1 : g_party ? 2 : 0);

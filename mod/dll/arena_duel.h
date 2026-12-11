@@ -69,8 +69,7 @@ static void aw_entry_request(int team) {  // fill_context_hook: the Arena entry;
                                                    : "an island host is searched for first (proto ", again ? "" : AW_ROLE_PROTO,
          again ? "" : "); none: this player starts the island and hosts");
 }
-static void aw_entry_start(void) {  // the start set back to None (or the machine stayed idle): the search begins
-    if (g_aw_entry == 3) return aw_cancel("the Arena chosen again", 1);
+static void aw_search_start(void) {  // the Nightfarer chosen: the search begins
     if (g_party) party_end("Arena chosen");
     if (g_stop_pending) finish_pending_stop(1);
     g_aw_entry = 2, g_aw_role = 2;
@@ -83,6 +82,35 @@ static void aw_entry_start(void) {  // the start set back to None (or the machin
     clear_notices();
     notice(10);
     logf("arena-world: searching for an island host (lobby proto %s, version %s; network %s)", AW_ROLE_PROTO, MOD_VERSION, g_network_on ? "up" : "NOT up");
+}
+// The Nightfarer first (owner, teams6: no hero select before the Arena; the game has none for a solo start either, the
+// hub's "Change Nightfarer" is the Roundtable's talk t601001000 -> OpenChangeCharacterMenu, 0x140fd3fe0): that talk
+// command's own function opens the menu here. It asks no talk of its own: 0x140869f00 queues the menu job on the menu
+// manager *(0x143c149d8)+0xa0 and gives back its handle (16 bytes; 0x140fd3fe0 adds the menu type 0x23 at +0x10 and in
+// 0x144433be8, as for the talk's "is menu open"). 0x140867550(handle): the menu is the manager's current one (+0x100,
+// +0x180). Once it was open and is closed (or it never opened in 5 s), the search begins (g_aw_entry 4 meanwhile).
+static unsigned long long g_aw_hero_menu[3];
+static DWORD g_aw_hero_at;
+static int g_aw_hero_seen;
+static void aw_entry_start(void) {  // the start set back to None (or the machine stayed idle): the Nightfarer menu
+    if (g_aw_entry == 3) return aw_cancel("the Arena chosen again", 1);
+    if (memcmp(g_base + 0xfd3fe0, "\x40\x53\x48\x83\xec\x30\x48\x8b\xd9\x48\x8d\x4c\x24\x20\xe8", 15) ||
+        memcmp(g_base + 0x867550, "\x48\x8b\x11\x48\x85\xd2", 6)) {
+        logf("arena-world: the Nightfarer menu: code not as expected, not opened");
+        return aw_search_start();
+    }
+    memset(g_aw_hero_menu, 0, sizeof g_aw_hero_menu);
+    ((void (*)(void *))(g_base + 0xfd3fe0))(g_aw_hero_menu);
+    g_aw_entry = 4, g_aw_hero_at = GetTickCount() | 1, g_aw_hero_seen = 0;
+    logf("arena-world: the Nightfarer menu requested (handle %llx %llx, type %u); the search begins once it is closed", g_aw_hero_menu[0],
+         g_aw_hero_menu[1], (unsigned)g_aw_hero_menu[2]);
+}
+static void aw_hero_frame(void) {  // the idle step while g_aw_entry is 4
+    int open = ((unsigned char (*)(void *))(g_base + 0x867550))(g_aw_hero_menu) != 0;
+    if (open && !g_aw_hero_seen) g_aw_hero_seen = 1, logf("arena-world: the Nightfarer menu is open");
+    if (open || (!g_aw_hero_seen && GetTickCount() - g_aw_hero_at < 5000)) return;
+    logf("arena-world: the Nightfarer menu %s", g_aw_hero_seen ? "is closed" : "did not open within 5 s");
+    aw_search_start();
 }
 // The idle step while the search runs (hub). 1 = the step was changed (the game's step is not run this frame).
 static int aw_entry_idle(char *ctrl) {
