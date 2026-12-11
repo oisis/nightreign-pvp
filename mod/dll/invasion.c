@@ -4068,7 +4068,8 @@ static void hook_players_option(void) {
 // item's byte to the value pointer, then 0x1409f98f0 saves the request's bytes)). The option list is a
 // ComboItemList<MENU_MATCHING_KEYWORD_SCOPE,2> (0x1409f5480: items of 0x50 bytes, vtable 0x142c5f208, +8 the value
 // byte, +0x10 the text made by 0x1405bea10 from 0x1407ac800's menu text; vtable 1 count, 2..5 item by index). The row's
-// controller (0x1409f1100) keeps the value pointer at +0xa40 and copies the list to +0xa50 (0x1409f0d20 at 0x1409f132a).
+// controller (0x1409f1100) keeps the value pointer at +0xa40 and copies the list to +0xa50 (0x1409f0d20 at 0x1409f132a),
+// whose vtable it sets at 0x140f66f85 (a moved code piece; ours is set at the next call, 0x1409f134f).
 // Ours: the value pointer is g_arena_type (request +0x48 keeps the game's value), the label 131217, the controller's list
 // gets a vtable copy whose count is 3 and whose items are ours (1v1 0, 2v2 2, 3v3 3; texts 131218..131220, made at the
 // first use: the language of that moment), and the row is never disabled (0x1409f7e00 -> xor al,al; ret: the lambda is
@@ -4102,13 +4103,19 @@ static void *md_list_copy(char *list, char *from) {  // 0x1409f0d20 at 0x1409f13
     if (at_list_ours(list)) g_at_list = list;
     return r;
 }
+static unsigned long long md_list_vt(void *a, void *b, void *c) {  // 0x140792fa0 at 0x1409f134f: the first call once the
+    // controller's list has the game's vtable (0x140f66f85): ours from here on, before the controller uses the list
+    if (g_at_list && *(void ***)g_at_list == g_at_game_list_vt) *(void ***)g_at_list = g_at_list_vt;
+    return ((unsigned long long (*)(void *, void *, void *))(g_base + 0x792fa0))(a, b, c);
+}
 static void *md_arena_type_row(char *dialog, void *label, void *value, void *list, void *a, void *b, void *c, unsigned long long d) {
     (void)value;
     g_at_list = NULL;
     void *r = ((void *(*)(char *, void *, void *, void *, void *, void *, void *, unsigned long long))(g_base + 0x9f0470))(
         dialog, label, &g_arena_type, list, a, b, c, d);
     if (g_at_list && *(void ***)g_at_list == g_at_game_list_vt) *(void ***)g_at_list = g_at_list_vt;
-    logf("menu: \"Arena type\" row (value %d): %s", g_arena_type, g_at_list ? "our three options" : "its list NOT found: the game's options");
+    logf("menu: \"Arena type\" row (value %d): %s", g_arena_type, !g_at_list ? "its list NOT found: the game's options"
+                                                                  : *(void ***)g_at_list == g_at_list_vt ? "our three options" : "its list has another vtable");
     g_at_list = NULL;
     return r;
 }
@@ -4135,6 +4142,7 @@ static void hook_arena_type_row(void) {
     vt[1 + 2] = vt[1 + 3] = vt[1 + 4] = vt[1 + 5] = (void *)at_list_item;
     g_at_list_vt = vt + 1;
     hook_call(0x9f132a, 0x9f0d20, (void *)md_list_copy, "menu: Arena type: the controller's list copy");
+    hook_call(0x9f134f, 0x792fa0, (void *)md_list_vt, "menu: Arena type: the list's vtable set");
     hook_call(0x9f35ab, 0x9f0470, (void *)md_arena_type_row, "menu: Arena type row (No. of Password Players)");
 }
 
