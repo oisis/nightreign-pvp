@@ -1,5 +1,5 @@
 // arena-world duel (0.4.3-arena7; owner 2026-12-11): two players, 1v1 on the island of arena_world.h, three rounds.
-// Entry (both players: the Arena entry, row 103, with arena-world on): the start request is held (step set back to None)
+// Entry (both players: the Arena entry, row 103): the start request is held (step set back to None)
 // and Steam is asked once for lobbies with proto AW_PROTO and our version (lobby_search_frame, as an invasion search).
 //  - one found: role 2, the joiner. The invasion's own way in: join_frame joins it, move_force takes the host's start
 //    block and generator results and goes to MoveMapStart (no SingleStart, no intro cutscene), the team effect 90071610
@@ -24,7 +24,7 @@
 //  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold.
 #define AW_WAIT_S 180
 #define AW_RESULT_MS 12000
-#define AW_COUNT_ROW (ARENA_TEXT_ROW + 10)  // launcher (arena-world builds): "3", "2", "1"
+#define AW_COUNT_ROW (ARENA_TEXT_ROW + 10)  // launcher (AW_COUNT_ROWS): "3", "2", "1"
 #define AW_LVL_KEY "nrpvp_awlvl"
 #define AW_EMPTY_WEAPON 110000  // the game's empty weapon slot (0x1401f46f0)
 enum { AWD_WAIT, AWD_COUNT, AWD_FIGHT, AWD_ROUND_OVER, AWD_RESULT, AWD_OVER };
@@ -50,7 +50,7 @@ static void aw_cancel(const char *why, int shown) {
     clear_notices();
     if (shown) notice(11);
 }
-static void aw_entry_request(void) {  // fill_context_hook: the Arena entry with arena-world on
+static void aw_entry_request(void) {  // fill_context_hook: the Arena entry
     int again = g_aw_entry == 2 && g_searching;
     g_aw_entry = again ? 3 : 1;
     logf("arena-world: the Arena entry: %s", again ? "chosen again while the search runs: it is called off"
@@ -272,10 +272,8 @@ static void aw_duel_begin(char *me) {
     clear_notices();
     aw_level15("arena-world duel: level 15");
     arena_add(me, ARENA_NODEAD);
-    arena_set(ARENA_KEY, 0);
-    g_awd_wlvl = pd ? aw_weapon_top(pd, line, sizeof line) : -1;
-    arena_set(AW_LVL_KEY, g_awd_wlvl);
-    logf("arena-world duel: begins (role %s): own weapons (id:shown level)%s, highest %d (published)", g_aw_role == 2 ? "joiner" : "host", line, g_awd_wlvl);
+    if (pd) aw_weapon_top(pd, line, sizeof line);
+    logf("arena-world duel: begins (role %s): own weapons (id:shown level)%s, highest %d (published at the ready)", g_aw_role == 2 ? "joiner" : "host", line, g_awd_wlvl);
     aw_round_start(me, 1);
 }
 static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect, the weapon levels
@@ -340,13 +338,21 @@ static int aw_duel_frame(char *me) {
             g_awd_wait0 = now | 1, g_awd_wait_ms = (DWORD)(cfg_num(text, n, "arena-wait", AW_WAIT_S, 10, 3600) * 1000);
             logf("arena-world duel: waiting for the opponent (role %s; the host gives up after %lu s)", g_aw_role == 2 ? "joiner" : "host", g_awd_wait_ms / 1000);
         }
+        // The ready: on the island with the opponent's character in our world, this machine publishes its weapon level
+        // (and 0 rounds lost); round 1 starts once the opponent's is there too, so neither fights while the other is
+        // still on its way (the host stands on the island long before the joiner has landed). 2 s at the least.
         if (o && alive) {
-            if (!g_awd_seen) g_awd_seen = now | 1, logf("arena-world duel: the opponent's character is in our world; the duel begins in 2 s");
-            else if ((int)(now - g_awd_seen) > 2000) aw_duel_begin(me);
-            return 0;
-        }
-        g_awd_seen = 0;
-        if (g_aw_role != 2 && (int)(now - g_awd_wait0) > (int)g_awd_wait_ms) {  // arena7: unsigned, now - (now | 1) was 0xffffffff: given up at once
+            if (!g_awd_seen) {
+                char *pd = aw_pd(), line[200];
+                g_awd_seen = now | 1, g_awd_wlvl = pd ? aw_weapon_top(pd, line, sizeof line) : -1;
+                arena_set(ARENA_KEY, 0), arena_set(AW_LVL_KEY, g_awd_wlvl);
+                logf("arena-world duel: the opponent's character is in our world; ready published (weapon level %d); the duel begins once the opponent's ready is read", g_awd_wlvl);
+            } else if ((int)(now - g_awd_seen) > 2000 && arena_get(AW_LVL_KEY, -100) != -100)
+                return aw_duel_begin(me), 0;
+        } else
+            g_awd_seen = 0;
+        // the host gives up after arena-wait without an opponent, or 60 s after one came without its ready
+        if (g_aw_role != 2 && (g_awd_seen ? (int)(now - g_awd_seen) > 60000 : (int)(now - g_awd_wait0) > (int)g_awd_wait_ms)) {  // arena7: signed (now | 1)
             notice(11);  // "Arena search cancelled"
             aw_end("no opponent came");
         } else if (g_aw_role != 2 && notices_idle())
