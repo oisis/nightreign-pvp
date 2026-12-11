@@ -2181,7 +2181,20 @@ static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, u
     typedef unsigned long long (*hp_add)(char *, int, unsigned long long, unsigned long long, float, float, unsigned long long);
     return ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
 }
+// teams7 diagnostics (no behaviour change; owner: the Executor's gauge does not fill in the Arena): the only gain from a
+// hit, in the hit calculation 0x43d260 at 0x43e2e6: 0x14048bb90(art gauge [[attacker+0x1b8]+0x148], amount from
+// 0x1406cc030(hit, attacker's SpEffects)), reached for a local player attacker (0x1403d4180) whatever the victim; gauge
+// +0x14, max +0x18, +0x31 bit 2 (the call does nothing), +0x30 & 0x12 (no gain below 0). Logged in the Arena, at most 300.
+static void diag_ult_gain(char *ult, float amount) {
+    static int lines;
+    float before = ult && !IsBadReadPtr(ult, 0x34) ? *(float *)(ult + 0x14) : -1;
+    ((void (*)(char *, float))(g_base + 0x48bb90))(ult, amount);
+    if (g_arena_world && lines < 300 && before >= 0)
+        lines++, logf("diag ult: a hit's gain %.2f: gauge %.1f -> %.1f of %.1f (flags +0x30 %02x +0x31 %02x)", amount, before, *(float *)(ult + 0x14),
+                      *(float *)(ult + 0x18), (unsigned char)ult[0x30], (unsigned char)ult[0x31]);
+}
 static void diag_teams6_install(void) {
+    hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
     hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
     hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
     hook_call(0x4366d6, 0x43d260, (void *)diag_hit_calc, "diag hp: the hit calculation");
