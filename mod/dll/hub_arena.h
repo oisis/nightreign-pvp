@@ -586,10 +586,12 @@ static void arena_level_up(void) {
 static void arena_refill(char *me) {
     char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
     char **m = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
-    if (!pd || !m || !*m || IsBadReadPtr(*m + 0x140, 4)) return;
-    int was = *(int *)(*m + 0x140);
+    if (!pd || !m || !*m || IsBadReadPtr(*m + 0x140, 0x18)) return;
+    int was = *(int *)(*m + 0x140), fp = *(int *)(*m + 0x150);
     *(int *)(*m + 0x140) = *(int *)(pd + 0x18);
-    logf("arena: HP refilled %d -> %d (downed %u)", was, *(int *)(*m + 0x140), (unsigned char)me[0x710]);
+    // FP (teams7) as the game's own full restore does (0x1403d2eb2): 0x140427e50(data module, its max FP +0x154); FP +0x150
+    ((void (*)(char *, int))(g_base + 0x427e50))(*m, *(int *)(*m + 0x154));
+    logf("arena: HP refilled %d -> %d, FP %d -> %d (downed %u)", was, *(int *)(*m + 0x140), fp, *(int *)(*m + 0x150), (unsigned char)me[0x710]);
 }
 // The table: LobbyMenuParam 1000 (text 102000, the hub travel menu's first row) moves the player to point 10002200
 // ("マッチングメニュー用ワープポイント", MSB 1.8 10.7 69.0), the expedition table. Placed there the same way as the spots.
