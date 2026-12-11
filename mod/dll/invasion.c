@@ -1798,18 +1798,16 @@ static void finish_hit_hook(char *chr, char *attacker, char *hit) {
 // player-versus-player hits unchanged, with the victim's HP before and after the original call.
 #define RVA_PLAYER_DMG_VTABLE 0x2c11d00
 #define RVA_PLAYER_HIT_RECV   0x440fb0
-static int ult_row(int kind, int id) {
-    static const int EXECUTOR[] = {10135, 10175, 10255, 10400, 10405, 10455, 10700};
-    if (kind != 1) return 0;
-    if ((id >= 700000000 && id < 701000000) || (id >= 790000000 && id < 791000000)) return 1;
-    for (unsigned i = 0; i < sizeof EXECUTOR / sizeof *EXECUTOR; i++) if (id == EXECUTOR[i]) return 1;
-    return 0;
+static int ult_row(int kind, int id) {  // teams6: the Executor's beast attacks with AtkParam_Npc 10100..10990 (its own rows only)
+    if (kind == 0) return id >= 10100 && id <= 10990;
+    return kind == 1 && ((id >= 700000000 && id < 701000000) || (id >= 790000000 && id < 791000000));
 }
 // Bullets: the bullet hit dispatch 0x33c120(hit, victim, bullet) takes the owner from the bullet (0x63f840 on
 // bullet +0xb0, a handle) and calls slot 7 with that owner when it is a character (entity type 1; CSBulletIns is
 // type 3, CSWorldGeomIns type 6), so an ultimate projectile reaches this hook with its owner as the attacker.
-// The Executor's beast form: its melee rows (behaviour variation 3000, AtkParam_Pc 3000xxx) are shared with 160
-// weapons, so the form is recognised by its marker SpEffect 707100 ("Is Beast Form") on the attacker instead.
+// The Executor's beast form: a character of its own (NpcParam 100000), its attacks AtkParam_Npc 10100..10990 (teams6, from
+// the params; not AtkParam_Pc); the player in the form also carries the marker SpEffect 707100 ("Is Beast Form").
+static int companion_npc(char *c);
 static int speffect_on(char *chr, unsigned id);
 #define EXECUTOR_BEAST_SPEFFECT 707100
 static int chr_is_player(char *c) {
@@ -1823,7 +1821,7 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     char *att = NULL;
     if (attacker && !IsBadReadPtr(attacker, 8) && ((int (*)(void *))(*(void ***)attacker)[0x10 / 8])(attacker) == 1) att = (char *)attacker;
-    int pvp = hit && victim && att && att != victim && chr_is_player(victim) && chr_is_player(att) &&
+    int pvp = hit && victim && att && att != victim && chr_is_player(victim) && (chr_is_player(att) || companion_npc(att)) &&
               (our_speffect_active(victim) == 1) != (our_speffect_active(att) == 1);
     int kind = pvp ? *(int *)(hit + 0x44) : -1, id = pvp ? *(int *)(hit + 0x40) : -1;
     int beast = pvp && speffect_on(att, EXECUTOR_BEAST_SPEFFECT), ult = pvp && (ult_row(kind, id) || beast);
@@ -5798,6 +5796,56 @@ static int speffect_on(char *chr, unsigned id) {
     ((void (*)(void *, unsigned))(g_base + RVA_SPEFFECT_ROW))(&ref, id);
     return effect_entry_of(chr, ref.row) != NULL;
 }
+// Companions (teams6, owner: hero skills and ultimates in PvP). The attacker's machine decides a hit by the teams of
+// attacker and target (0x436370 -> 0x52cb90, table 0x398d410). A player's NPC companions keep their NpcParam team: the
+// Executor's beast (NpcParam 100000, teamType 1) and the Revenant's spirits (137030000 / 143400000 / 149610000, teamType
+// 47) are Friend to a host (1 / 2), so an invader's never hit it. They take the owner's team 16 (our team effect 90071610)
+// while the owner has it; nobody has it outside an invasion or the Arena, so PvE is unchanged.
+//  - the beast: its player's CSChrMajyuuModule (vtable 0x142c13008, modules [chr+0x1b8] +0x190) holds the other one's
+//    handle at +0x10 (0x140457e50 gives the character); for every player in our world, so the remote ones' too;
+//  - the spirits: no owner link is known, so on their own machine only: the local player's ones, found in the game's
+//    pass over every character (ChrFinder -> 0x1405186a0, our df_chr_pass_hook; WCM+0x17558 = -1 asks for it, every 3 s
+//    while the local player has team 16), owned here by the game's own test 0x140519ef0(WCM, handle from 0x140282970).
+static int companion_npc(char *c) {
+    int id = c && !IsBadReadPtr(c + 0x68, 4) ? *(int *)(c + 0x68) : -1;
+    return id == 100000 || id == 137030000 || id == 143400000 || id == 149610000;
+}
+static void companion_team(char *c, const char *why) {
+    if (speffect_on(c, TEAM_TEST_SPEFFECT)) return;
+    ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(c, TEAM_TEST_SPEFFECT, 0);
+    unsigned char team = 0;
+    ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &team);
+    logf("companions: NpcParam %d (%p) takes team 16 (%s): its team now %u", *(int *)(c + 0x68), (void *)c, why, team);
+}
+static void companion_pass(char *c) {  // df_chr_pass_hook: every character, when the game re-applies its correction
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    if (!wcm || !me || c == me || !companion_npc(c) || our_speffect_active(me) != 1) return;
+    unsigned long long h = 0;
+    ((void *(*)(char *, void *))(g_base + 0x282970))(c, &h);
+    if (((unsigned char (*)(char *, void *))(g_base + 0x519ef0))(wcm, &h)) companion_team(c, "ours: owned here");
+}
+static void companion_frame(void) {  // step hook, every frame
+    static DWORD next;
+    if ((int)(GetTickCount() - next) < 0) return;
+    next = GetTickCount() + 1000;
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    void **set = wcm ? (void **)(wcm + 0x9a40) : NULL;
+    if (!me || !set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return;
+    void **vt = *(void ***)set;
+    int count = ((int (*)(void *))vt[0])(set);
+    for (int k = 0; k < count && k < 8; k++) {
+        char *p = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k), **mods, *m, *b;
+        if (!p || IsBadReadPtr(p, 0x200) || our_speffect_active(p) != 1) continue;
+        mods = !IsBadReadPtr(p + 0x1b8, 8) ? *(char ***)(p + 0x1b8) : NULL;
+        m = mods && !IsBadReadPtr((char *)mods + 0x190, 8) ? *(char **)((char *)mods + 0x190) : NULL;
+        if (!m || IsBadReadPtr(m, 0x18) || *(void **)m != g_base + 0x2c13008) continue;
+        b = ((char *(*)(char *))(g_base + 0x457e50))(m);
+        if (b && b != p && !IsBadReadPtr(b, 0x200) && companion_npc(b)) companion_team(b, p == me ? "our beast" : "another player's beast");
+    }
+    static DWORD pass;
+    if (our_speffect_active(me) == 1 && (int)(GetTickCount() - pass) >= 0 && !IsBadReadPtr(wcm + 0x17558, 4))
+        pass = GetTickCount() + 3000, *(int *)(wcm + 0x17558) = -1;  // the game's pass over every character next frame
+}
 static char *speffect_entry(char *chr, unsigned id) {  // the active entry of SpEffect id on chr, or NULL
     struct { char *row; unsigned id; unsigned char flag; } ref = {0};
     ((void (*)(void *, unsigned))(g_base + RVA_SPEFFECT_ROW))(&ref, id);
@@ -7824,6 +7872,7 @@ static void step_hook(void *ctrl, void *time, int step) {
     summon_at_host_frame();
     crash_watch_members();
     squad_count_tick();
+    if (g_in_exped) companion_frame();
     voice_frame();
     counts_tick();
     hub_frame(step);

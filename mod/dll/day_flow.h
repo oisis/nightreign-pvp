@@ -350,6 +350,7 @@ static void df_tier_apply(char *chr) {
 }
 static void df_chr_pass_hook(char *chr) {
     if (df_on()) df_tier_apply(chr);
+    companion_pass(chr);  // invasion.c: a team-16 player's companions
     ((void (*)(char *))(g_base + 0x3c7e50))(chr);
 }
 static void df_repass(const char *why) {
