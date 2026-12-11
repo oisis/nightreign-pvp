@@ -1,6 +1,6 @@
-// Team Arena (0.5.1-teams1; owner 2026-12-11): 2v2 or 3v3 on the tile m60_42_39_60 (launcher build_team_tile: fort A,
-// the seaside fort with its bridge, north-east; fort B on its hill south-west; the ground AEG584_904 between; no enemy,
-// no event, no generator spot on it). The menu's Team Arena entries (row 104 2v2, 105 3v3) start it the Arena's way
+// Team Arena (0.5.1-teams1/2; owner 2026-12-11): 2v2 or 3v3 on the tile m60_42_39_60 (launcher build_team_tile: fort A,
+// the seaside fort with its bridge, north-east; fort B on its hill south-west; a bridge from fort A's gate to fort B's;
+// the ground AEG584_904 between; no enemy, no event, no generator spot on it). The menu's Team Arena entries (row 104 2v2, 105 3v3) start it the Arena's way
 // (arena_duel.h: the island host search, else host the island), with the lobby proto "arena-team2" / "arena-team3"
 // (a 2v2 never meets a 3v3); the host takes 3 / 5 joiners (lobby_mark), each joins as the Arena's joiner does. 3v3
 // takes the 6-player session of capacity.h (5 remote slots; the session limit 6 only then: session_players_max).
@@ -22,14 +22,15 @@
 #define AT_GAME_KEY "nrpvp_atg"
 enum { AT_WAIT, AT_COUNT, AT_FIGHT, AT_ROUND_OVER, AT_RESULT, AT_OVER };
 // Tile-local spots, inside the forts (owner: each team in its own fort, at every round's start; the benches too). Heights
-// from the launcher's collision meshes laid out (a top view, 1 m grid): fort A (m30_30 at 50 -11 50 turned 45) has its
-// walled yard at y 28 (x 66..90, z 52..64, walls 33), fort B (m30_00 at -52 0 -52 turned -90) its yard at y 18 (x -68..-52,
-// z -54..-66, walls 30..34) and a second level at y 22 south of it. A1..A3, B1..B3, the benches A / B, the middle ground
-// (the joiners' arrival before the draw). A ray down at each placement decides the height.
+// from the launcher's collision meshes laid out (the assets' _h collision, rays down): fort A (m30_30 at 50 -11 50 turned
+// 45) has its walled yard at y 28.3..28.4 (x 66..90, z 52..64, walls 33); fort B (m30_00 at -51.5 -2.07 -38 turned -45,
+// 0.5.1-teams2) its yard at y 15.4 and the bench's level at 18.9 (the teams1 spots moved with the fort). A1..A3, B1..B3,
+// the benches A / B, the middle ground (the joiners' arrival before the draw). A ray down at each placement decides the
+// height.
 #define AT_SPOT_COUNT 9
 static const float AT_SPOTS[AT_SPOT_COUNT][3] = {{72.0f, 28.0f, 62.0f},  {78.0f, 28.0f, 58.0f},  {84.0f, 28.0f, 62.0f},  // A1..A3
-                                                 {-64.0f, 18.0f, -58.0f}, {-56.0f, 18.0f, -58.0f}, {-60.0f, 18.0f, -62.0f}, // B1..B3
-                                                 {82.0f, 28.0f, 49.0f},  {-62.0f, 22.0f, -74.0f}, {0.0f, 1.0f, 0.0f}};    // benches, middle
+                                                 {-64.2f, 15.9f, -33.8f}, {-58.6f, 15.9f, -39.4f}, {-64.2f, 15.9f, -39.4f}, // B1..B3
+                                                 {82.0f, 28.0f, 49.0f},  {-74.1f, 19.9f, -46.5f}, {0.0f, 1.0f, 0.0f}};    // benches, middle
 static int g_at_st, g_at_slot = -1, g_at_out, g_at_cd, g_at_wlvl, g_at_won, g_at_lost, g_at_rel, g_at_fell, g_at_final;
 static char g_at_res[4] = "...", g_at_teams[96], g_at_game[24];  // host: its own published values
 static DWORD g_at_at, g_at_seen, g_at_gone, g_at_wait0, g_at_wait_ms, g_at_next, g_at_check, g_at_bench_at, g_at_move_at, g_at_fade_at;
@@ -46,6 +47,26 @@ static void at_place(char *me, const float s[3], const char *why) {  // on the g
     if (aw_world(top, f) && aw_ray(f, down, hit, &id) == 1 && aw_local(hit, hl) && hl[1] > s[1] - 6 && hl[1] < s[1] + 8) on[1] = hl[1] + 1.5f;
     aw_put(me, on, why);
 }
+static void at_bridge_log(void) {  // the bridge deck (y 14.9): from fort A's gate (t 0) south-west to fort B's gate (t 147)
+    static const float G[2] = {56.68f, 77.26f}, C = 0.70711f;  // t 0: fort A's gate tower, on the bridge's centre line
+    float down[3] = {0, -10, 0}, hit[3], hl[3], f[3];
+    unsigned id;
+    char line[600];
+    size_t n = 0;
+    int off = 0;
+    for (int i = 0; i < 32; i++) {  // every 5 m, the span's end at 144.5 and fort B's floor at 147; three rays 0.3 m apart
+        float t = i < 30 ? 5.0f * i : i == 30 ? 144.5f : 147.0f, best = -1e9f;  // across (a paving joint is no hole), the highest
+        for (int k = -1; k <= 1; k++) {
+            float at[3] = {G[0] - C * t + C * 0.3f * k, 18, G[1] - C * t - C * 0.3f * k};
+            if (aw_world(at, f) && aw_ray(f, down, hit, &id) == 1 && aw_local(hit, hl) && hl[1] > best) best = hl[1];
+        }
+        off += best < 13.9f || best > 16.4f;
+        if (n + 16 < sizeof line)
+            n += best > -1e8f ? snprintf(line + n, sizeof line - n, " %g:%.1f", t, best) : snprintf(line + n, sizeof line - n, " %g:NONE", t);
+    }
+    logf("team arena: bridge deck (rays down from y 18 to 8, t m from fort A's gate along the bridge to fort B's gate; t:y), %d of 32 off the deck "
+         "(13.9..16.4):%s", off, line);
+}
 static void at_grid_log(void) {  // the collision over the layout: a ray down every 50 m and at the spots
     static const float R[5] = {-100, -50, 0, 50, 100};
     float down[3] = {0, -80, 0}, hit[3], hl[3], f[3];
@@ -60,6 +81,7 @@ static void at_grid_log(void) {  // the collision over the layout: a ray down ev
                                              : snprintf(line + n, sizeof line - n, " %.0f/%.0f:NONE", at[0], at[2]);
     }
     logf("team arena: ground (ray down from tile-local y 45; x/z:y; the 5 x 5 grid, then A1..A3 B1..B3 bench A bench B middle):%s", line);
+    at_bridge_log();
 }
 static const char *at_rel_name(void *r) {
     return r == g_base + 0x398d3f0 ? "Friend" : r == g_base + 0x398d3f8 ? "Enemy" : r == g_base + 0x398d400 ? "Rival" : r == g_base + 0x398d408 ? "Neutral" : "?";

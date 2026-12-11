@@ -3818,23 +3818,30 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
     free(a.p), free(b.p), free(td.p), free(sd.p), free(gd.p);
     return c;
 }
-// The team arena (0.5.1-teams1, owner 2026-12-11: 2v2, two forts facing each other, a bigger ground): its own tile file
+// The team arena (0.5.1-teams1/2, owner 2026-12-11: 2v2 / 3v3, two forts facing each other, a bigger ground, a bridge
+// between the gates): its own tile file
 // m60_42_39_60 (the DLL gives 42_39 the variant digit 6 on a Team Arena expedition, the other tiles the Arena's 8), on
 // the sea that covers the tile but its south-east corner (the global sea AEG097_000 at y 0; its hole, the island's
 // inside, starts about 25 m south-east of the east fort). Three pieces, every part an asset with its own collision or
 // a look-only one, entity id 0, no enemies, no map collision (a small map's h-collision cannot go into an m60 tile):
-//  - fort A, "with the bridge": the seaside fort m30_30 (its arched bridge AEG568_400 / 401 to the gate, the round
+//  - fort A, "with the bridge": the seaside fort m30_30 (its arched bridge AEG568_401 through the gate tower, the round
 //    tower AEG568_420 / 421, the fort kit AEG568_4xx, its ground AEG584_303, the shore rocks), turned 45 degrees (the
 //    bridge points south-west) at 50 / 50 and 11 m lower: m30_30 is the same island as m30_00 raised 11 m (the shared
-//    shore rocks AEG004_110 / 114 stand 11 m higher there), so both forts' shores meet the sea at y 0;
+//    shore rocks AEG004_110 / 114 stand 11 m higher there), so both forts' shores meet the sea at y 0. Its outer span
+//    AEG568_400 is left out: a broken bridge (a 2 m gap to AEG568_401 and its deck 0.7 m lower; their collision);
+//  - the bridge (0.5.1-teams2): three more AEG568_401 (_h collision: deck y 25.85..26.0 on the centre lane, 16 m wide,
+//    40.9 m long, one end broken off over its last 4 m), turned 180 to fort A's and laid end to end on fort A's bridge
+//    line, each broken end under the next span's whole deck (spans 36 m apart, the first 7.6 m over fort A's): one deck
+//    at y 14.9 from fort A's gate tower 144.5 m south-west to fort B's gate;
 //  - fort B, "without a bridge": the fort on the rocky hill m30_00 (its ground AEG584_300, the walls and towers
-//    AEG030 / AEG599 / AEG552, the rocks), turned -90 (its open low side faces north-east) at -52 / -52;
-//  - between them the ground AEG584_904 of m20_40 (102 x 100 m, y -0.2..1.1, own collision) at 0 / 0.
+//    AEG030 / AEG599 / AEG552, the rocks), turned -45 so its east gate (m30_00 x 14, z 5, its floor y 16.97) faces up
+//    the bridge, 2.07 m lower so that floor meets the deck, the bridge's end 3 m over it;
+//  - between them the ground AEG584_904 of m20_40 (102 x 100 m, y -0.2..1.1, own collision) at 0 / 0, under the bridge.
 // Left out: AEG558 (m30's fort-shaped stand-ins without collision), AEG596 / AEG396 (distant scenery, fog wall), AEG099
-// (gimmicks), AEG599_324, every part with an entity id (doors, chests, levers: their events are not there).
+// (gimmicks), AEG599_324, AEG568_400 (above), every part with an entity id (doors, chests, levers: their events are not there).
 #define TEAM_TILE "m60_42_39_60"
 static int team_part(buf e, const void *c) {
-    static const char *const SKIP[] = {"AEG558_", "AEG596_", "AEG396_", "AEG099_", "AEG599_324_"};
+    static const char *const SKIP[] = {"AEG558_", "AEG596_", "AEG396_", "AEG099_", "AEG599_324_", "AEG568_400_"};
     char nm[64];
     u64 eo = e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
     (void)c;
@@ -3848,14 +3855,23 @@ static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, 
     buf ad = aw_read_msb(game_dir, bhd, bdt_path, "m30_30_00_00", &A), bd = aw_read_msb(game_dir, bhd, bdt_path, "m30_00_00_00", &B),
         gd = aw_read_msb(game_dir, bhd, bdt_path, "m20_40_00_00", &G);
     buf a = {0}, b = {0}, c = {0};
-    int ground = 0, fa = 0, fb = 0, ev = 0;
+    int ground = 0, fa = 0, fb = 0, spans = 0, ev = 0;
     msb_pick pg = {aw_named, NULL, "AEG584_904_", {0.0f, 0.0f, 0.0f}, 1, 0.0f, 0};
     msb_pick pa = {team_part, NULL, NULL, {50.0f, -11.0f, 50.0f}, 1, 45.0f, 1};
-    msb_pick pb = {team_part, NULL, NULL, {-52.0f, 0.0f, -52.0f}, 1, -90.0f, 1};
+    msb_pick pb = {team_part, NULL, NULL, {-51.505f, -2.07f, -37.999f}, 1, -45.0f, 1};
+    // the bridge spans: m30_30's AEG568_401_2000 (at 0 0 0, not turned) again, at fort A's x -29.1 and z -24 / -60 / -96
+    static const float SPAN[3][3] = {{12.453f, -11.0f, 53.606f}, {-13.003f, -11.0f, 28.150f}, {-38.459f, -11.0f, 2.695f}};
     if (ad.p && bd.p && gd.p) a = msb_with_parts(empty, &G, &pg, &ground, &ev);
     if (a.p && ground == 1) b = msb_with_parts(a, &A, &pa, &fa, &ev);
     if (b.p && fa > 0) c = msb_with_parts(b, &B, &pb, &fb, &ev);
     if (c.p && fb <= 0) free(c.p), c.p = NULL;
+    for (int i = 0; i < 3 && c.p; i++) {
+        msb_pick ps = {aw_named, NULL, "AEG568_401_", {SPAN[i][0], SPAN[i][1], SPAN[i][2]}, 1, -135.0f, 1};
+        int one = 0;
+        buf d = msb_with_parts(c, &A, &ps, &one, &ev);
+        free(c.p), c = one == 1 ? d : (free(d.p), (buf){0});
+        spans += one;
+    }
     // the built tile read back (owner: no mobs): every part an asset (no enemy, dummy enemy, player or collision part),
     // no event (no generator spot, treasure, spawner) and no region; anything else fails the build
     int n[8] = {0}, other = 0, enemies = 0;
@@ -3869,9 +3885,9 @@ static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, 
     } else if (c.p)
         other = -1;
     if (c.p && (other || n[1] || n[2])) free(c.p), c.p = NULL;
-    logf_("arena-world: %s (team arena): the ground AEG584_904 (%d), fort A m30_30 (%d parts), fort B m30_00 (%d parts); read back: %d parts "
-          "(enemy parts %d, other than assets %d), %d models, %d events, %d regions%s", TEAM_TILE, ground, fa, fb, n[5], enemies, other, n[0], n[1], n[2],
-          c.p ? "" : "; FAILED");
+    logf_("arena-world: %s (team arena): the ground AEG584_904 (%d), fort A m30_30 (%d parts), fort B m30_00 (%d parts), bridge spans AEG568_401 "
+          "(%d); read back: %d parts (enemy parts %d, other than assets %d), %d models, %d events, %d regions%s", TEAM_TILE, ground, fa, fb, spans, n[5],
+          enemies, other, n[0], n[1], n[2], c.p ? "" : "; FAILED");
     free(a.p), free(b.p), free(ad.p), free(bd.p), free(gd.p);
     return c;
 }
