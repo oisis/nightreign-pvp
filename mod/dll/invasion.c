@@ -727,6 +727,14 @@ static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hol
 static int g_arena, g_arena_pending, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
+// arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
+// it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
+// Kept apart from g_arena_role, which steers the hub Arena's hub-host / hub-join paths.
+static int g_aw_role;   // 0 none, 1 island host, 2 joiner in the host's island
+static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the island host search runs
+#define AW_PROTO "arena-world"
+static void aw_setup_hook(void *gdm, char *pd, unsigned init_id);  // arena_duel.h
+static void aw_cancel(const char *why, int shown);                  // arena_duel.h
 static int hub_host_mode(void) { return setting(S_HUB_HOST) || g_arena_role == 1; }
 static int hub_join_mode(void) { return setting(S_HUB_JOIN) || g_arena_role == 2; }
 static int hub_duel_mode(void) { return setting(S_HUB_DUEL) || g_arena_role != 0; }
@@ -3447,6 +3455,10 @@ static void hook_acceptance(void) {
         hook_call(0x3d2d3d, 0x519660, (void *)squad_count_hook, "scaling: player count (creation)");
     }
     hook_call(0xc27a41, 0x6b06f0, (void *)map_request_hook, "two-regions: map request");
+    // arena-world: SingleSetup's (two sites) and HeroReSelectWait's loadout reset, the hub's weapons kept (arena_duel.h)
+    hook_call(0xb4c54e, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (SingleSetup, mode 2)");
+    hook_call(0xb4c679, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (SingleSetup)");
+    hook_call(0xb4c778, 0x202aa0, (void *)aw_setup_hook, "arena-world: expedition loadout reset (HeroReSelectWait)");
     hook_call(0x5e7ff6, 0x6ab300, (void *)tile_flag_space_hook, "two-regions: tile flag space");
     hook_call(0x627dba, 0x645db0, (void *)sb_erase_hook, "two-regions: small-base erase");
     hook_call(0x628ab2, 0x6427b0, (void *)sb_insert_hook, "two-regions: small-base insert");
@@ -4032,6 +4044,7 @@ static void log_start(char *ctrl, int step) {
 #define TEXT_OFFLINE        131194    // "You are offline: no host can be found"
 #define TEXT_ARENA_SEARCHING 131195   // "Searching for an opponent..."
 #define TEXT_ARENA_CANCELLED 131196   // "Arena search cancelled"
+#define TEXT_AW_OPPONENT_LEFT 131212  // "Your opponent has left the Arena" (launcher: arena-world builds only)
 static char *summon_queue(void) {
     char *menu = *(char **)(g_base + RVA_MENU_MAN_PTR);
     return menu ? menu + MENU_MAN_SUMMON_QUEUE : NULL;
@@ -4042,11 +4055,12 @@ static char *summon_queue(void) {
 // 9 offline (ours).
 // The game's lines come in every language it has.
 static void notice(int which) {
-    static _Alignas(16) char text[12][0x100];  // built once and kept: the game never frees them for us
-    static void *ready[12];
-    static const int ID[12] = {TEXT_SEARCHING, TEXT_SEARCH_CANCELLED, TEXT_PARTY_WAIT, 338280, 336101, TEXT_INVADER_LEFT, TEXT_YOU_INVADED,
-                              TEXT_SUMMON_SEARCHING, TEXT_SUMMON_CANCELLED, TEXT_OFFLINE, TEXT_ARENA_SEARCHING, TEXT_ARENA_CANCELLED};
-    if (which < 0 || which > 11) return;
+    static _Alignas(16) char text[13][0x100];  // built once and kept: the game never frees them for us
+    static void *ready[13];
+    static const int ID[13] = {TEXT_SEARCHING, TEXT_SEARCH_CANCELLED, TEXT_PARTY_WAIT, 338280, 336101, TEXT_INVADER_LEFT, TEXT_YOU_INVADED,
+                              TEXT_SUMMON_SEARCHING, TEXT_SUMMON_CANCELLED, TEXT_OFFLINE, TEXT_ARENA_SEARCHING, TEXT_ARENA_CANCELLED,
+                              TEXT_AW_OPPONENT_LEFT};
+    if (which < 0 || which > 12) return;
     if (!ready[which]) ready[which] = ((void *(*)(void *, int))(g_base + RVA_MENU_TEXT_CTOR))(text[which], ID[which]);
     ((unsigned char (*)(void *))(g_base + RVA_SUMMON_MESSAGE))(ready[which]);
 }
@@ -4364,7 +4378,7 @@ static void host_death_watch(void) {
     int hp = pd && !IsBadReadPtr(pd, 8) && *pd && !IsBadReadPtr(*pd, 0x148) ? *(int *)(*pd + 0x140) : -1;
     int end = wait && GetTickCount() - wait > 30000 && hp == 0;
     if (wait && (end || hp > 0)) wait = 0;
-    if (last == 1 && now == 0 && (g_settings[S_BOSS_FLOW] == 4 || (g_host_switched && side_count(0) > 0 && side_count(1) == 0))) {
+    if (last == 1 && now == 0 && !g_arena_world && (g_settings[S_BOSS_FLOW] == 4 || (g_host_switched && side_count(0) > 0 && side_count(1) == 0))) {
         if (g_settings[S_BOSS_FLOW] == 4 && df_extra_life(chr, 0))
             wait = GetTickCount() | 1, logf("day flow: the host's death (downed state over): an extra life is there, left to the game's death restart");
         else end = 1;
@@ -4859,7 +4873,7 @@ static void lobby_mark(void) {
         log_pending_state("host");
         lobby_set(LOBBY_MARK_KEY, "1");
         lobby_set(LOBBY_OVER_KEY, "0");
-        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? hub_proto() : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
+        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? hub_proto() : g_aw_role == 1 ? AW_PROTO : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
         lobby_set(LOBBY_GAME_KEY, LOBBY_GAME);
         lobby_set(LOBBY_VER_KEY, MOD_VERSION);
         {  // the expedition's start block: what a solo start put in the pending block (SingleStart ->
@@ -5069,7 +5083,7 @@ static int lobby_search_frame(const char *who) {
         const char *afree = g_steam.get_data(g_steam.mm, id, LOBBY_ALLY_FREE_KEY);
         int own = id == g_lobby && g_lobby, slots = g_as_ally ? (afree ? atoi(afree) : 0) : free ? atoi(free) : 0;
         const char *ver = g_steam.get_data(g_steam.mm, id, LOBBY_VER_KEY);
-        int same = proto && !strcmp(proto, hub_join_mode() || g_arena_role ? hub_proto() : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
+        int same = proto && !strcmp(proto, g_aw_role ? AW_PROTO : hub_join_mode() || g_arena_role ? hub_proto() : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
         version_seen(ver, g_party != 0);
         same = same && !g_pair_unbuilt;  // an unfinished launcher build joins nobody
         int fits = same && !own && slots > 0 && game && !strcmp(game, LOBBY_GAME);
@@ -6462,7 +6476,7 @@ static void enter_watch(char *sm) {
         join_over("invader died (finished while down)");
         return;
     }
-    if (g_enter_effect > 0 && chr && nowt - applied > 5000 && our_speffect_active(chr) == 0) {
+    if (g_enter_effect > 0 && chr && nowt - applied > 5000 && our_speffect_active(chr) == 0 && !g_arena_world) {  // arena-world: put on again (arena_duel.h)
         team_log("enter test, team effect gone");
         g_invasion_ended = 1;
         join_over("invader died (team effect removed)");
@@ -7107,6 +7121,7 @@ static void host_expedition(int step) {
 #include "aow_shop.h"
 #include "voice.h"
 #include "hub_arena.h"
+#include "arena_duel.h"
 // Counts for the overlay (counts only: no names, no ids): our lobbies of our version, by the phase the host publishes.
 // In the hub (the local player's map block 0x0a......, m10 the Roundtable Hold) at most every 30 s through its own
 // list request while no search is running; a running search's result is counted instead (counts_from_list).
@@ -7207,7 +7222,7 @@ static void toggle_search(const char *where) {
         g_stop_pending = GetTickCount();  // a joined session: the network goes down once the leave is through
     } else set_network(0);  // the search only looks: no session of ours to leave
     clear_notices();
-    if (!g_arena_role && (g_searching || !g_invasion_ended)) notice(g_searching ? 0 : 1);  // after an invasion: no "search cancelled"; the arena has its own
+    if (!g_arena_role && !g_aw_role && (g_searching || !g_invasion_ended)) notice(g_searching ? 0 : 1);  // after an invasion: no "search cancelled"; the arena has its own
     if (!g_searching) g_invasion_ended = 0;
     logf("invasion: search %s (%s)", g_searching ? "started" : "called off", where);
 }
@@ -7732,7 +7747,7 @@ static void step_hook(void *ctrl, void *time, int step) {
        // and challenge as the joiner has taken them (df_state_sync, df_lobby_watch); the host's runs in host_expedition
         static int joined_was;
         int joined = g_join == 4 && g_join_in_world() && !hub_join_mode();
-        if (joined) boss_flow_frame(!joined_was);
+        if (joined && !g_arena_world) boss_flow_frame(!joined_was);  // arena-world: no clock of the host's (both held, arena_world.h)
         joined_was = joined;
     }
     if (step == QM_STEP_INGAME || g_join_in_world()) invader_notice_frame();
@@ -7767,6 +7782,12 @@ static void step_hook(void *ctrl, void *time, int step) {
             g_request_tick = GetTickCount();
         }
         last_seen_start = step;
+        if (g_aw_entry & 1) {  // arena-world (1 search, 3 called off): no start yet; the island host search first (arena_duel.h)
+            ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
+            logf("arena-world: the expedition start (%s) set back to None: searching for an island host first", STEP_NAMES[step]);
+            aw_entry_start();
+            return;
+        }
         if (g_summon_stop) {
             g_summon_stop = 0;
             ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, QM_STEP_NONE);
@@ -7798,8 +7819,10 @@ static void step_hook(void *ctrl, void *time, int step) {
         if (g_party == PARTY_PENDING || g_party == PARTY_GUEST_WAIT || g_party == PARTY_HOST_CREATE) party_frame(ctrl);
         if (g_invasion_pending && GetTickCount() - g_request_tick > 300) toggle_search("machine stayed idle");
         if (g_arena_pending && GetTickCount() - g_request_tick > 300) g_arena_pending = 0, arena_toggle();
+        if ((g_aw_entry & 1) && GetTickCount() - g_request_tick > 300) aw_entry_start();
+        if (g_aw_entry == 2 && aw_entry_idle(ctrl)) return;  // the island host search's answer (arena_duel.h)
         if (g_summon_stop && GetTickCount() - g_request_tick > 300) g_summon_stop = 0, logf("summon: the machine stayed idle after the call-off");
-        if ((g_searching || g_arena) && notices_idle()) notice(g_arena && g_arena < 4 ? 10 : g_arena ? -1 : g_party ? 2 : 0);
+        if ((g_searching || g_arena) && notices_idle()) notice(g_aw_role || (g_arena && g_arena < 4) ? 10 : g_arena ? -1 : g_party ? 2 : 0);
         // No lobby list requests while a join is under way: nothing to choose then, and one less
         // thing talking to Steam during the join.
         if (g_searching && !(g_join_test && (g_join == 1 || g_join == 2 || g_join == 4))) lobby_search_frame("search");
@@ -7843,7 +7866,8 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
     g_arena_pending = arena && !g_arena_world;
-    if (g_arena_world) g_players_choice = 2, logf("arena-world (test): the Arena entry starts a solo expedition: only the plate on m60_42_39");
+    if (g_arena_world) aw_entry_request();  // arena-world: a search for an island host first (arena_duel.h)
+    else if (g_aw_entry || g_aw_role) aw_cancel("another target chosen", 0);
     g_summon_stop = 0;
     g_request_tick = GetTickCount();
     // something else chosen: the party wait ends (a summon search also for Team: a new party of its own)

@@ -1,0 +1,370 @@
+// arena-world duel (0.4.3-arena7; owner 2026-12-11): two players, 1v1 on the island of arena_world.h, three rounds.
+// Entry (both players: the Arena entry, row 103, with arena-world on): the start request is held (step set back to None)
+// and Steam is asked once for lobbies with proto AW_PROTO and our version (lobby_search_frame, as an invasion search).
+//  - one found: role 2, the joiner. The invasion's own way in: join_frame joins it, move_force takes the host's start
+//    block and generator results and goes to MoveMapStart (no SingleStart, no intro cutscene), the team effect 90071610
+//    (changeTeamType 16, the invader's hostility) is put on at arrival as for every invader;
+//  - none: role 1, the host. The held start is let go as the party host's is (context mode 1, set-step 12 SingleStart);
+//    the island world of arena_world.h; the host session opens as a "Solo + invaders" host's (g_players_choice 1: one
+//    invader slot) and its lobby carries proto AW_PROTO. No opponent within arena-wait seconds (test-settings.toml,
+//    default AW_WAIT_S): the notice "Arena search cancelled" and the game's game over back to the Roundtable Hold.
+// The duel, each machine for its own character (the hub Arena's pieces: hub_arena.h):
+//  - level 15 at the arrival and at every round start (arena_level_up / level_apply);
+//  - noDead 90071614 (HP stops at 1); HP 1 or downed, a death that came anyway (the game's revive) or a fall off the
+//    island is a lost round; the count goes to the other machine (arena_set / arena_get, key ARENA_KEY);
+//  - round start: the own spot (host north, joiner south, 10 m from the middle), HP full (arena_refill), flasks
+//    filled (0x60ad60, as a church), then the countdown 3, 2, 1 (FeTextEffectParam AW_COUNT_ROW..+2) and COMMENCE
+//    (1200); until it ends HP is held at its maximum every frame, so no hit takes anything off;
+//  - always three rounds; after each the game's YOU DIED (3000) / RIVAL FELLED (1060), black, the spot, the round's
+//    banner (ARENA_TEXT_ROW..+5); after the third VICTORY (4000) / DEFEAT (4010) and "You won N of 3 rounds"
+//    (ARENA_TEXT_ROW+6+N) held AW_RESULT_MS (shown again halfway), then back to the Roundtable Hold: the joiner by
+//    join_over (the invasion's way home: Unregister, gm+0xaf1), the host by the game's game over (0x6af900, arena6);
+//  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); both weapon levels go to
+//    the higher of the two (aw_weapons_raise; key AW_LVL_KEY);
+//  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold.
+#define AW_WAIT_S 180
+#define AW_RESULT_MS 12000
+#define AW_COUNT_ROW (ARENA_TEXT_ROW + 10)  // launcher (arena-world builds): "3", "2", "1"
+#define AW_LVL_KEY "nrpvp_awlvl"
+#define AW_EMPTY_WEAPON 110000  // the game's empty weapon slot (0x1401f46f0)
+enum { AWD_WAIT, AWD_COUNT, AWD_FIGHT, AWD_ROUND_OVER, AWD_RESULT, AWD_OVER };
+static int g_awd, g_awd_cd, g_awd_lost, g_awd_won, g_awd_final, g_awd_after, g_awd_after2, g_awd_fell, g_awd_wlvl, g_awd_wlvl_done;
+static DWORD g_awd_at, g_awd_seen, g_awd_gone, g_awd_wait0, g_awd_wait_ms, g_awd_next, g_awd_round_next;
+static DWORD g_awd_fade_at, g_awd_move_at, g_awd_back_at, g_awd_show_at, g_awd_reshow_at, g_awd_end_at;
+static unsigned g_aw_from;  // the lobby list request count when the island host search began
+
+// --- Entry ------------------------------------------------------------------------------------------------------------
+static void aw_cancel(const char *why, int shown) {
+    logf("arena-world: the Arena is called off (%s): role %d, entry %d, search %d, join %d", why, g_aw_role, g_aw_entry, g_searching, g_join);
+    g_aw_entry = 0;
+    if (g_aw_role == 2 && g_searching) {
+        if (g_join == 1 || g_join == 2) join_over(why);  // a joined session is left (and the search ended)
+        else toggle_search(why);
+    }
+    if (g_aw_role == 1) g_level_set = 0;  // a host's level: the next start sets it anew
+    g_aw_role = 0, g_arena_world = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;
+    clear_notices();
+    if (shown) notice(11);
+}
+static void aw_entry_request(void) {  // fill_context_hook: the Arena entry with arena-world on
+    int again = g_aw_entry == 2 && g_searching;
+    g_aw_entry = again ? 3 : 1;
+    logf("arena-world: the Arena entry: %s", again ? "chosen again while the search runs: it is called off"
+                                                   : "an island host is searched for first (proto " AW_PROTO "); none: this player starts the island and hosts");
+}
+static void aw_entry_start(void) {  // the start set back to None (or the machine stayed idle): the search begins
+    if (g_aw_entry == 3) return aw_cancel("the Arena chosen again", 1);
+    if (g_party) party_end("Arena chosen");
+    if (g_stop_pending) finish_pending_stop(1);
+    g_aw_entry = 2, g_aw_role = 2;
+    join_test_start();  // the invasion's search state: no candidate yet, an invader (not an ally)
+    g_searching = 1;
+    lobby_search_reset();
+    set_network(1);
+    g_aw_from = g_list_count;
+    clear_notices();
+    notice(10);
+    logf("arena-world: searching for an island host (lobby proto %s, version %s; network %s)", AW_PROTO, MOD_VERSION, g_network_on ? "up" : "NOT up");
+}
+// The idle step while the search runs (hub). 1 = the step was changed (the game's step is not run this frame).
+static int aw_entry_idle(char *ctrl) {
+    if (g_join == 3) return aw_cancel("the join did not work out", 1), 0;
+    if (!g_searching) return aw_cancel("the search was ended", 1), 0;
+    if (g_join >= 1 || g_candidate) return 0;  // joining: join_frame / move_force carry on, as an invasion's
+    if (g_list_count <= g_aw_from || g_list_call) return 0;  // the first answer not in yet
+    // a search finished, nobody there: host
+    g_searching = 0;
+    lobby_search_reset();
+    set_network(0);  // the island's host_expedition brings it up again with the host session, as a normal start
+    char *ctx = party_ctx(ctrl);
+    if (!ctx) return aw_cancel("the start context not as expected", 1), 0;
+    g_aw_role = 1, g_aw_entry = 0;
+    g_players_choice = 1;  // Solo + invaders: host_test_start opens a host session, one invader slot (lobby_mark)
+    ((void (*)(void *, unsigned char))(*(void ***)ctx)[0x48 / 8])(ctx, 1);  // the solo path, as the party host's start
+    clear_notices();
+    logf("arena-world: no island host waiting: this player starts the island (SingleStart, context mode %u) and hosts the duel (lobby proto %s)",
+         (unsigned char)ctx[0x9d], AW_PROTO);
+    ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, 12);
+    return 1;
+}
+
+// --- Weapons ----------------------------------------------------------------------------------------------------------
+// ChrAsm (player data +0x270): 0x1403818c0(asm, i) the weapon id of hand slot i (0..5, the ids at +0x9c, the slot through
+// 0x140381220 as 0x140381890 reads the handles). An id is the EquipParamWeapon row (a multiple of 100) + the level:
+// 0x140ea7fc0(ref, id) puts the row at ref+8 and the ReinforceParamWeapon row (reinforceTypeId +0xda + level) at
+// ref+0x20 (0x140ea9a60). The weapon's level as the game shows it: rarity (row +0x240) + level (0x1406a4c00); the
+// reinforce rows go to rarity + level 3 (legendary).
+static int aw_weapon_valid(unsigned id) { return (int)id > 0 && id != AW_EMPTY_WEAPON; }
+static unsigned aw_weapon_id(char *pd, int i) { return ((unsigned (*)(char *, int))(g_base + 0x3818c0))(pd + 0x270, i); }
+static char *aw_weapon_row(unsigned id, int *reinforced) {
+    _Alignas(16) unsigned ref[16] = {0};
+    ((void (*)(unsigned *, unsigned))(g_base + 0xea7fc0))(ref, id);
+    if (reinforced) *reinforced = *(void **)(ref + 8) != NULL;
+    return *(char **)(ref + 2);
+}
+static char *aw_pd(void) {
+    char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
+    return pd && !IsBadReadPtr(pd, 0x400) ? pd : NULL;
+}
+static int aw_weapon_top(char *pd, char *line, size_t cap) {  // the highest shown level of the 6 hand weapons, -1 none
+    int top = -1;
+    size_t n = 0;
+    line[0] = 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned id = aw_weapon_id(pd, i);
+        char *row = aw_weapon_valid(id) ? aw_weapon_row(id, NULL) : NULL;
+        int lv = row ? (unsigned char)row[0x240] + (int)(id % 100) : -1;
+        if (lv > top) top = lv;
+        if (n + 24 < cap) n += snprintf(line + n, cap - n, " %u:%d", id, lv);
+    }
+    return top;
+}
+// Raise each hand weapon to the shown level target (never lower), as the smithing table's commit does: 0x1408093b0 ->
+// 0x1401f3500(EquipGameData pd+0x1d8, inventory index, new id) swaps the item's id and equips it again, then
+// 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
+static void aw_weapons_raise(char *pd, int target) {
+    int changed = 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned id = aw_weapon_id(pd, i);
+        char *row = aw_weapon_valid(id) ? aw_weapon_row(id, NULL) : NULL;
+        if (!row) continue;
+        int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = target - rarity, ok = 0;
+        if (want > 3 - rarity) want = 3 - rarity;
+        for (; want > lv; want--)
+            if (aw_weapon_row(id - lv + want, &ok), ok) break;  // a level with a reinforce row only
+        if (want <= lv) continue;
+        int idx = ((int (*)(char *, int))(g_base + 0x1f2130))(pd + 0x1d8, i);
+        if (idx < 0) {
+            logf("arena-world duel: weapon slot %d (%u): no inventory index, level not raised", i, id);
+            continue;
+        }
+        ((void (*)(char *, int, unsigned))(g_base + 0x1f3500))(pd + 0x1d8, idx, id - lv + want);
+        changed = 1;
+        logf("arena-world duel: weapon slot %d: %u (rarity %d + level %d) -> %u (shown level %d), now %u", i, id, rarity, lv, id - lv + want,
+             rarity + want, aw_weapon_id(pd, i));
+    }
+    char *me = local_player();
+    if (changed && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+}
+// The start's loadout reset, 0x140202aa0(GameDataMan, player data, CharaInitParam id), called by SingleSetup (step 18,
+// 0x140b4c54e / 0x140b4c679) and HeroReSelectWait (15, 0x140b4c778): 0x14020d090 empties the inventory and ChrAsm (the
+// borrowed Sparring Grounds gear goes back here: TutorialBody 301905), then 0x1402057b0 equips the class's weapons. For
+// an arena-world start the 6 hand weapons from before are added and equipped again the way 0x1402057b0 does it:
+// 0x1406a04f0(gaitem manager *(0x143c131c8), &tmp, id, 1), 0x1406c1b90 (move), 0x1401f0160 (EquipGameData::
+// AddInventoryEquip) -> inventory index, 0x1401f3430(pd+0x1d8, slot, index, 0, 1), 0x1406c1c80 (release).
+static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
+    unsigned keep[6] = {0};
+    int on = g_arena_world && pd && !IsBadReadPtr(pd, 0x400);
+    for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    ((void (*)(void *, char *, unsigned))(g_base + 0x202aa0))(gdm, pd, init_id);
+    if (!on) return;
+    char *gm = *(char **)(g_base + 0x3c131c8), line[300];
+    size_t n = 0;
+    int added = 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned now = aw_weapon_id(pd, i);
+        if (n + 40 < sizeof line) n += snprintf(line + n, sizeof line - n, " %d: %u -> %u", i, keep[i], now);
+        if (!aw_weapon_valid(keep[i]) || keep[i] == now || !gm) continue;
+        unsigned tmp = 0, h = 0;
+        void *r = ((void *(*)(char *, unsigned *, unsigned, int))(g_base + 0x6a04f0))(gm, &tmp, keep[i], 1);
+        ((void *(*)(unsigned *, void *))(g_base + 0x6c1b90))(&h, r);
+        ((void (*)(unsigned *))(g_base + 0x6c1c80))(&tmp);
+        int idx = ((int (*)(char *, unsigned *, int, int, int, int, int))(g_base + 0x1f0160))(pd + 0x1d8, &h, 1, 0, 1, 0, 0);
+        if (idx >= 0) ((void (*)(char *, int, int, int, int))(g_base + 0x1f3430))(pd + 0x1d8, i, idx, 0, 1), added++;
+        ((void (*)(unsigned *))(g_base + 0x6c1c80))(&h);
+        if (n + 40 < sizeof line) n += snprintf(line + n, sizeof line - n, " (kept: index %d, now %u)", idx, aw_weapon_id(pd, i));
+    }
+    char *me = local_player();
+    if (added && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+    logf("arena-world: the start's loadout reset (init %u, gaitem manager %s): hand weapons before -> after the reset:%s; %d hub weapons equipped again",
+         init_id, gm ? "there" : "NOT there", line, added);
+}
+
+// --- The duel ---------------------------------------------------------------------------------------------------------
+static void aw_level15(const char *why) {
+    char *pd = aw_pd();
+    if (!pd) return;
+    if (!g_level_set) arena_level_up();  // the own level kept for the joiner's join_over (level_restore)
+    else if (*(int *)(pd + 0x68) != 15) level_apply(15, why);
+}
+static void aw_hold_hp(char *me) {  // HP at its maximum (the countdown, between rounds): no hit takes anything off
+    char *pd = aw_pd();
+    char **m = !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    if (pd && m && *m && !IsBadReadPtr(*m + 0x140, 4) && *(int *)(*m + 0x140) > 0 && *(int *)(*m + 0x140) < *(int *)(pd + 0x18))
+        *(int *)(*m + 0x140) = *(int *)(pd + 0x18);
+}
+static void aw_end(const char *why) {
+    if (g_awd == AWD_OVER) return;
+    char *me = local_player();
+    logf("arena-world duel: over (%s): rounds won %d, lost %d, role %s", why, g_awd_won, g_awd_lost, g_aw_role == 2 ? "joiner" : "host");
+    g_awd = AWD_OVER, g_aw_over = 1;
+    if (me) arena_rem(me, ARENA_NODEAD);
+    if (g_aw_role == 2) {
+        if (g_join == 4) join_over("arena-world: the duel is over");  // the invasion's way home (Unregister, gm+0xaf1)
+        return;
+    }
+    ((void (*)(void))(g_base + 0x6af900))();
+    char *gm = *(char **)(g_base + 0x3c13258);
+    logf("arena-world duel: the game's game over requested (gm+0xaf2 = %u): back to the Roundtable Hold", gm ? (unsigned char)gm[0xaf2] : 0);
+}
+static void aw_round_start(char *me, int first) {
+    float s[3];
+    aw_spot(s);
+    s[1] += 1.5f;
+    aw_put(me, s, g_aw_role == 2 ? "round start: the south spot" : "round start: the north spot");
+    arena_refill(me);
+    ((void (*)(void))(g_base + 0x60ad60))();  // the flasks filled, as a church does
+    aw_level15("arena-world duel: level 15 at the round start");
+    g_awd = AWD_COUNT, g_awd_cd = 0, g_awd_at = (GetTickCount() + (first ? 500 : 2500)) | 1;
+    logf("arena-world duel: round %d: on the spot, HP and flasks full; the countdown in %d ms", g_awd_lost + g_awd_won + 1, first ? 500 : 2500);
+}
+static void aw_duel_begin(char *me) {
+    char *pd = aw_pd(), line[200] = "";
+    g_awd_lost = g_awd_won = g_awd_final = g_awd_fell = g_awd_wlvl_done = 0, g_aw_died = 0;
+    g_awd_fade_at = g_awd_move_at = g_awd_back_at = g_awd_show_at = g_awd_reshow_at = g_awd_end_at = 0;
+    clear_notices();
+    aw_level15("arena-world duel: level 15");
+    arena_add(me, ARENA_NODEAD);
+    arena_set(ARENA_KEY, 0);
+    g_awd_wlvl = pd ? aw_weapon_top(pd, line, sizeof line) : -1;
+    arena_set(AW_LVL_KEY, g_awd_wlvl);
+    logf("arena-world duel: begins (role %s): own weapons (id:shown level)%s, highest %d (published)", g_aw_role == 2 ? "joiner" : "host", line, g_awd_wlvl);
+    aw_round_start(me, 1);
+}
+static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect, the weapon levels
+    DWORD now = GetTickCount();
+    if ((int)(now - g_awd_next) < 0) return;
+    g_awd_next = now + 500;
+    if (!speffect_on(me, ARENA_NODEAD)) arena_add(me, ARENA_NODEAD);
+    aw_level15("arena-world duel: level 15 again");
+    if (g_aw_role == 2 && our_speffect_active(me) == 0) {  // its 180 s run out: the invader's hostility put on again
+        ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, TEAM_TEST_SPEFFECT, 0);
+        logf("arena-world duel: team effect %d was off: put on again", TEAM_TEST_SPEFFECT);
+    }
+    if (!g_awd_wlvl_done) {
+        int theirs = arena_get(AW_LVL_KEY, -100), target = theirs > g_awd_wlvl ? theirs : g_awd_wlvl;
+        char *pd = aw_pd();
+        if (theirs == -100 || !pd) return;
+        g_awd_wlvl_done = 1;
+        logf("arena-world duel: weapon levels: ours %d, the opponent's %d: both to %d", g_awd_wlvl, theirs, target);
+        if (target > g_awd_wlvl) aw_weapons_raise(pd, target);
+    }
+}
+static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round when fighting, else just back on the spot
+    if (g_awd < AWD_COUNT || g_awd > AWD_RESULT) return 0;
+    if (g_awd == AWD_FIGHT) g_awd_fell = 1, logf("arena-world duel: off the island: the round is lost");
+    float s[3];
+    aw_spot(s);
+    s[1] += 1.5f;
+    aw_put(me, s, "back on the own spot (off the island in a duel)");
+    return 1;
+}
+static int aw_duel_frame(char *me) {
+    DWORD now = GetTickCount();
+    char *o = arena_other();
+    int alive = df_hp(me) > 0;
+    if (g_awd_back_at && (int)(now - g_awd_back_at) >= 0) g_awd_back_at = 0, arena_fade(0.0f, 0.5f, 0, "back");
+    if (g_awd_show_at && (int)(now - g_awd_show_at) >= 0) {
+        g_awd_show_at = 0;
+        if (g_awd_after2) arena_banner(g_awd_after2, "VICTORY / DEFEAT");
+        arena_banner(g_awd_after, g_awd_final ? "the duel's result" : "the round's result");
+    }
+    if (g_awd_reshow_at && (int)(now - g_awd_reshow_at) >= 0)
+        g_awd_reshow_at = 0, arena_banner(g_awd_after2, "VICTORY / DEFEAT again"), arena_banner(g_awd_after, "the duel's result again");
+    if (g_awd >= AWD_COUNT && g_awd <= AWD_RESULT) {
+        if (o || g_awd == AWD_RESULT) g_awd_gone = 0;  // decided: each machine goes home on its own clock
+        else if (!g_awd_gone) g_awd_gone = now | 1;
+        else if (now - g_awd_gone > 10000) {
+            notice(g_aw_role == 2 ? 12 : 5);  // "Your opponent has left the Arena" / "The invader has left"
+            aw_end("the opponent is gone (10 s without its character)");
+            return 0;
+        }
+        if (g_awd != AWD_FIGHT && alive) aw_hold_hp(me);
+        if (alive) aw_upkeep(me);
+    }
+    switch (g_awd) {
+    case AWD_WAIT:
+        if (!g_awd_wait0) {
+            char path[MAX_PATH], text[4096];
+            next_to_dll(path, sizeof path, "test-settings.toml");
+            FILE *f = fopen(path, "rb");
+            size_t n = f ? fread(text, 1, sizeof text, f) : 0;
+            if (f) fclose(f);
+            g_awd_wait0 = now | 1, g_awd_wait_ms = (DWORD)(cfg_num(text, n, "arena-wait", AW_WAIT_S, 10, 3600) * 1000);
+            logf("arena-world duel: waiting for the opponent (role %s; the host gives up after %lu s)", g_aw_role == 2 ? "joiner" : "host", g_awd_wait_ms / 1000);
+        }
+        if (o && alive) {
+            if (!g_awd_seen) g_awd_seen = now | 1, logf("arena-world duel: the opponent's character is in our world; the duel begins in 2 s");
+            else if (now - g_awd_seen > 2000) aw_duel_begin(me);
+            return 0;
+        }
+        g_awd_seen = 0;
+        if (g_aw_role != 2 && now - g_awd_wait0 > g_awd_wait_ms) {
+            notice(11);  // "Arena search cancelled"
+            aw_end("no opponent came");
+        } else if (g_aw_role != 2 && notices_idle())
+            notice(10);  // "Searching for an opponent..."
+        return 0;
+    case AWD_COUNT:
+        if ((int)(now - g_awd_at) < 0) return 0;
+        for (int k = (int)((now - g_awd_at) / 1000); g_awd_cd <= k && g_awd_cd < 4; g_awd_cd++) {
+            static const char *const DIGIT[3] = {"countdown 3", "countdown 2", "countdown 1"};
+            if (g_awd_cd < 3) arena_banner(AW_COUNT_ROW + g_awd_cd, DIGIT[g_awd_cd]);
+            else {
+                arena_banner(1200, "COMMENCE: the round is on");
+                g_awd = AWD_FIGHT, g_awd_at = now, g_aw_died = 0, g_awd_fell = 0;
+                logf("arena-world duel: round %d: fight (HP no longer held)", g_awd_lost + g_awd_won + 1);
+            }
+        }
+        return 0;
+    case AWD_FIGHT: {
+        if ((int)(now - g_awd_round_next) < 0 || now - g_awd_at < 1000) return 0;
+        g_awd_round_next = now + 200;
+        int hp = df_hp(me), down = me[0x710] == 1, mine = g_awd_lost, theirs = arena_get(ARENA_KEY, g_awd_won);
+        if (g_aw_died || g_awd_fell || (hp >= 0 && hp <= 1) || down)
+            mine++, logf("arena-world duel: round lost here (HP %d, downed %d, died %d, off the island %d)", hp, down, g_aw_died, g_awd_fell);
+        g_aw_died = g_awd_fell = 0;
+        if (theirs < g_awd_won) theirs = g_awd_won;
+        if (mine == g_awd_lost && theirs == g_awd_won) return 0;
+        int i_lost = mine > g_awd_lost, round = mine + theirs, final = round >= ARENA_ROUNDS, won = theirs;
+        g_awd_lost = mine, g_awd_won = theirs;
+        arena_set(ARENA_KEY, mine);
+        logf("arena-world duel: round %d to %s, rounds won %d, lost %d", round, i_lost ? "the opponent" : "us", won, mine);
+        arena_banner(i_lost ? 3000 : 1060, i_lost ? "YOU DIED: round lost" : "RIVAL FELLED: round won");
+        if (final) {
+            g_awd_after = ARENA_TEXT_ROW + 6 + (won < 3 ? won : 3), g_awd_after2 = won > mine ? 4000 : 4010;
+            logf("arena-world duel: decided after %d rounds: %s, %d:%d", round, won > mine ? "won" : "lost", won, mine);
+        } else
+            g_awd_after = ARENA_TEXT_ROW + (round == 1 ? (i_lost ? 1 : 0) : won == 2 ? 2 : won == 1 ? (i_lost ? 4 : 3) : 5), g_awd_after2 = 0;
+        g_awd_final = final;
+        g_awd = AWD_ROUND_OVER, g_awd_fade_at = (now + 2000) | 1, g_awd_move_at = (now + 2700) | 1;
+        return 0;
+    }
+    case AWD_ROUND_OVER:
+        if (g_awd_fade_at && (int)(now - g_awd_fade_at) >= 0) g_awd_fade_at = 0, arena_fade(1.0f, 0.5f, 1, "the round is over");
+        if ((int)(now - g_awd_move_at) < 0 || !alive) return 0;  // a dead one waits for the game's revive
+        g_awd_back_at = (now + 800) | 1, g_awd_show_at = (now + 1300) | 1;
+        if (!g_awd_final) return aw_round_start(me, 0), 1;
+        {
+            float s[3];
+            aw_spot(s);
+            s[1] += 1.5f;
+            aw_put(me, s, "the duel is decided: the own spot");
+            arena_refill(me);
+        }
+        g_awd = AWD_RESULT, g_awd_reshow_at = (now + 1300 + AW_RESULT_MS / 2) | 1, g_awd_end_at = (now + 1300 + AW_RESULT_MS) | 1;
+        return 1;
+    case AWD_RESULT:
+        if ((int)(now - g_awd_end_at) >= 0) aw_end("the duel is decided");
+        return 0;
+    }
+    return 0;
+}
+static void aw_duel_left(void) {  // the island expedition is over for this machine (arena_world_frame)
+    if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
+    if (g_aw_role != 2) g_level_set = 0;  // the host's own level: the next start's loadout reset sets it anew (a joiner's: join_over)
+    logf("arena-world duel: left the island (role %d, duel state %d, rounds won %d, lost %d)", g_aw_role, g_awd, g_awd_won, g_awd_lost);
+    g_aw_role = 0, g_aw_entry = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;
+    g_awd_fade_at = g_awd_move_at = g_awd_show_at = g_awd_reshow_at = g_awd_end_at = 0;
+    if (g_awd_back_at) g_awd_back_at = 0, arena_fade(0.0f, 0.5f, 0, "back (the island left)");
+}

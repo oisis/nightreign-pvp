@@ -649,29 +649,35 @@ static void arena_warp(char *me) {
     float local[3] = {ARENA_CX, ARENA_CY + 3, ARENA_CZ + (north ? ARENA_SPOT : -ARENA_SPOT)};
     arena_place(me, local, 1, north ? 3.14159265f : 0.0f, north ? "the north spot" : "the south spot");
 }
-static void arena_publish(void) {
-    char t[8];
-    snprintf(t, sizeof t, "%d", g_arena_lost);
-    if (g_arena_role == 1 && g_lobby) lobby_set(ARENA_KEY, t);
-    else if (g_arena_role == 2 && g_diag.set_member && g_steam.mm && g_candidate) g_diag.set_member(g_steam.mm, g_candidate, ARENA_KEY, t);
+// A number for the other machine: host in its lobby's data, joiner in its member data of the host's lobby (key). The
+// island duel (arena_duel.h) uses the same, with its own role.
+static void arena_set(const char *key, int v) {
+    char t[12];
+    int role = g_aw_role ? g_aw_role : g_arena_role;
+    snprintf(t, sizeof t, "%d", v);
+    if (role == 1 && g_lobby) lobby_set(key, t);
+    else if (role == 2 && g_diag.set_member && g_steam.mm && g_candidate) g_diag.set_member(g_steam.mm, g_candidate, key, t);
 }
-static int arena_their_losses(void) {
-    if (!g_steam.mm) return g_arena_theirs;
-    if (g_arena_role == 2 && g_candidate) {
-        const char *v = g_steam.get_data(g_steam.mm, g_candidate, ARENA_KEY);
-        return v && *v ? atoi(v) : g_arena_theirs;
+static int arena_get(const char *key, int def) {  // the other machine's number, def when none is there
+    int role = g_aw_role ? g_aw_role : g_arena_role;
+    if (!g_steam.mm) return def;
+    if (role == 2 && g_candidate) {
+        const char *v = g_steam.get_data(g_steam.mm, g_candidate, key);
+        return v && *v ? atoi(v) : def;
     }
-    if (g_arena_role == 1 && g_lobby && g_diag.member && g_diag.get_member && g_diag.self && g_diag.user) {
+    if (role == 1 && g_lobby && g_diag.member && g_diag.get_member && g_diag.self && g_diag.user) {
         u64 me = g_diag.self(g_diag.user);
         int n = g_steam.members(g_steam.mm, g_lobby);
         for (int i = 0; i < n && i < 8; i++) {
             u64 id = g_diag.member(g_steam.mm, g_lobby, i);
-            const char *v = id && id != me ? g_diag.get_member(g_steam.mm, g_lobby, id, ARENA_KEY) : NULL;
+            const char *v = id && id != me ? g_diag.get_member(g_steam.mm, g_lobby, id, key) : NULL;
             if (v && *v) return atoi(v);
         }
     }
-    return g_arena_theirs;
+    return def;
 }
+static void arena_publish(void) { arena_set(ARENA_KEY, g_arena_lost); }
+static int arena_their_losses(void) { return arena_get(ARENA_KEY, g_arena_theirs); }
 static void arena_weapons(const char *why) {  // the 6 weapon handles (ChrAsm pd+0x270, 0x140381890 as death_drop): sparring gear kept?
     char *ps = *(char **)(g_base + 0x3c078d0), *pd = ps ? *(char **)(ps + 8) : NULL;
     if (!pd || IsBadReadPtr(pd, 0x400)) return;
@@ -996,6 +1002,7 @@ static void title_reset_check(void) {
     snprintf(what, sizeof what, "arena state %d role %d, search %d (join %d), party %d (summon %d), hub session %d, leave pending %d",
              g_arena, g_arena_role, g_searching, g_join, g_party, g_summon_only, g_hub_hosting, g_stop_pending != 0);
     if (g_arena || g_arena_role) arena_stop("quit to the title screen", 0);  // flag 10003209 back, effects, level, its search
+    if (g_aw_entry || g_aw_role) aw_cancel("quit to the title screen", 0);  // the island host search (arena_duel.h)
     if (g_searching) toggle_search("quit to the title screen");
     if (g_party) party_end("quit to the title screen");
     if (g_hub_hosting) {  // as hub_host_frame ends it

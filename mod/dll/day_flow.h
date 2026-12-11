@@ -886,15 +886,15 @@ static void df_death_restart_hook(long long *ev, void *sm) {
     // 0x7c); the invader goes home through join_over, which drops its items first (death_drop). Kept for that character
     // until it is out of the expedition (g_df_inv_dead, cleared by the step hook), so no later call runs the restart.
     char *dead = local_player();
+    if (g_arena_world && g_in_exped) {  // arena-world (host and joiner alike): the game's revive, no extra life; a death in a duel loses the round (arena_world.h)
+        if (arena_world_death()) ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
+        return;
+    }
     if ((g_join == 4 && !g_as_ally && chr_hp(dead) <= 0) || (dead && dead == g_df_inv_dead)) {
         if (dead != g_df_inv_dead || !dead)
             logf("day flow: the invader's death restart taken over (HP %d): no revive, no bloodstain", chr_hp(dead));
         g_df_inv_dead = dead;
         if (g_join == 4) join_over("invader died (the game's death restart)");
-        return;
-    }
-    if (g_arena_world && g_in_exped) {  // arena-world: deaths 1 and 2 the game's revive (no extra life), the 3rd the game over (arena_world.h)
-        if (arena_world_death()) ((void (*)(long long *, void *))(g_base + 0x5c38f0))(ev, sm);
         return;
     }
     if (!df_on() || !g_in_exped) {

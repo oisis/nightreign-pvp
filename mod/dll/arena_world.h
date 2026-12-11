@@ -15,16 +15,24 @@
 // The player is put on the plate: positions go through the game's conversion 0x140631530 (the arena block's frame -> the
 // frame the getter 0x3d0fd0 / setter 0x1403daa70 use), held ARENA_HOLD_M above the plate until a ray down meets it,
 // then set 2 m above the hit. Off the plate (ARENA_KILL_M below its floor: nothing else to stand on) he is killed the way
-// a kill collision does it (aw_kill). Three lives (owner, arena4 run): deaths 1 and 2 are the game's own revive
-// (df_death_restart_hook: no extra life used) and he is placed on the plate again; the 3rd ends the Arena the way the
-// hub Arena's duel ends, with its result banner (DEFEAT), and the expedition with the game's game over (arena_world_death).
+// a kill collision does it (aw_kill), or, in a duel, loses the round (arena_duel.h). 0.4.3-arena7: the two-player duel
+// (arena_duel.h): the host stands ARENA_SPOT_M north (+z) of the middle, the joiner as far south, on the flat ground
+// (arena6's ray grid: 1.97 out to 10 m); every death is the game's own revive (df_death_restart_hook: no extra life
+// used, never a game over; the 3-lives rule of arena4..6 is gone); the duel ends the expedition (arena_duel.h).
 #define ARENA_HOLD_M 10.0f
 #define ARENA_KILL_M 5.0f  // the ground's lowest collision is 3.6 m under its top (-1.6 at its edge, under water)
-#define ARENA_LIVES 3
+#define ARENA_SPOT_M 10.0f
 static const float ARENA_PLATE[3] = {-98.0f, 1.97f, 98.0f};  // the middle in m60_42_39, on the ground: the launcher's ARENA_X / ARENA_FLOOR_Y / ARENA_Z
+static void aw_spot(float out[3]) {  // the own start spot, on the floor: host / solo north, joiner south
+    out[0] = ARENA_PLATE[0], out[1] = ARENA_PLATE[1], out[2] = ARENA_PLATE[2] + (g_aw_role == 2 ? -ARENA_SPOT_M : ARENA_SPOT_M);
+}
+static int aw_duel_frame(char *me);  // arena_duel.h: every frame on the island once placed
+static int aw_duel_fell(char *me);   // arena_duel.h: 1 = off the island in a duel, handled there (round lost)
+static void aw_duel_left(void);      // arena_duel.h: the island expedition is over for this machine
+static void aw_level15(const char *why);
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
-static int g_aw_deaths, g_aw_over;  // deaths this Arena; the 3rd one ended it (game over requested once)
+static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
 static unsigned aw_block(void) {  // the arena tile as the map laid it out (flag manager's tile list +0x118), else ARENA_BLOCK
     char *man = *(char **)(g_base + 0x3c115a8);
     for (char *e = man ? *(char **)(man + 0x118) : NULL; e && e < *(char **)(man + 0x120); e += 8)
@@ -115,37 +123,27 @@ static void aw_no_bird(char *me) {
     }
 }
 // From df_death_restart_hook, once per death (the game's death restart state; again each frame while it is not run):
-// 1 = run it (the game's revive, no extra life), 0 = the Arena is over (not run). The 3rd death: the hub Arena's duel
-// result banner DEFEAT (4010, arena_banner) and the game's game over (0x6af900, gm+0xaf2), the way the day flow ends a
-// lost expedition: MoveMapStep's ending, Result / EndFlow, back to the Roundtable Hold.
-static void arena_banner(int id, const char *what);
+// 1 = run it (the game's revive, no extra life), 0 = the Arena is over (not run: the expedition end is under way).
+// Every death is revived (arena7: no lives); in a duel it loses the round (g_aw_died, arena_duel.h).
 static int arena_world_death(void) {
     if (g_aw_over) return 0;
     char *me = local_player();
     int hp = me ? df_hp(me) : -1;
     if (hp > 0) return 1;  // not a death: the game's own state, unchanged
-    if (++g_aw_deaths < ARENA_LIVES) {
-        logf("arena-world: death %d of %d (HP %d): the game's death restart revives (no extra life used, no game over)", g_aw_deaths, ARENA_LIVES, hp);
-        return 1;
-    }
-    g_aw_over = 1;
-    arena_banner(4010, "DEFEAT: the Arena is lost");
-    ((void (*)(void))(g_base + 0x6af900))();
-    char *gm = *(char **)(g_base + 0x3c13258);
-    logf("arena-world: death %d of %d: the Arena is over: the game's game over requested (gm+0xaf2 = %u): back to the Roundtable Hold",
-         g_aw_deaths, ARENA_LIVES, gm ? (unsigned char)gm[0xaf2] : 0);
-    return 0;
+    g_aw_died = 1;
+    logf("arena-world: death %d (HP %d, role %d): the game's death restart revives (no extra life used, no game over)", ++g_aw_deaths, hp, g_aw_role);
+    return 1;
 }
 static void arena_world_frame(int in_exped) {
     static int was, revives;
     if (!in_exped) {
-        if (was && g_arena_world) g_arena_world = 0, logf("arena-world: the expedition is over; normal expeditions again");
+        if (was && g_arena_world) g_arena_world = 0, aw_duel_left(), logf("arena-world: the expedition is over; normal expeditions again");
         was = 0, g_aw_state = 0;
         return;
     }
     if (!g_arena_world) return;
-    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, g_aw_deaths = g_aw_over = 0,
-              logf("arena-world: in the Arena world (the plate at sea level only, %d lives), arena block %08x", ARENA_LIVES, aw_block());
+    if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, g_aw_deaths = g_aw_over = g_aw_died = 0, g_aw_entry = 0,
+              logf("arena-world: in the Arena world (role %s), arena block %08x", g_aw_role == 1 ? "host" : g_aw_role == 2 ? "joiner" : "none", aw_block());
     aw_clock_hold();
     char *me = local_player();
     if (!me || IsBadReadPtr(me, 0x740)) return;
@@ -153,12 +151,14 @@ static void arena_world_frame(int in_exped) {
     float p[3], l[3], hit[3];
     if (g_aw_state == 2 && df_hp(me) > 0 && df_chr_pos(me, p) && aw_local(p, l) && l[1] < ARENA_PLATE[1] - ARENA_KILL_M) {  // every frame
         logf("arena-world: off the plate: arena-tile local %.1f %.1f %.1f, %.1f m below its floor", l[0], l[1], l[2], ARENA_PLATE[1] - l[1]);
+        if (aw_duel_fell(me)) return;  // a duel: the round is lost, he is put back (arena_duel.h)
         aw_kill(me, "off the plate");
         if (df_hp(me) == 0) g_aw_state = 4, g_aw_dead = GetTickCount(), logf("arena-world: DEAD (killed off the plate)");
         else g_aw_state = 0, logf("arena-world: not killed (HP %d): put back on the plate", df_hp(me));
         g_aw_next = GetTickCount() + 200;
         return;
     }
+    if ((g_aw_state == 2 || g_aw_state == 4) && aw_duel_frame(me)) return;  // the duel, every frame (arena_duel.h)
     if ((int)(GetTickCount() - g_aw_next) < 0) return;
     g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : 500);
     unsigned at = *(unsigned *)(me + CHR_BLOCK_ID), id;
@@ -176,10 +176,13 @@ static void arena_world_frame(int in_exped) {
         logf("arena-world: DEAD (HP 0), block %08x, arena-tile local %s%.1f %.1f %.1f", at, have ? "" : "(none) ", l[0], l[1], l[2]);
         return;
     }
-    float above[3] = {ARENA_PLATE[0], ARENA_PLATE[1] + ARENA_HOLD_M, ARENA_PLATE[2]};
+    float spot[3];
+    aw_spot(spot);
+    float above[3] = {spot[0], spot[1] + ARENA_HOLD_M, spot[2]};
     if (g_aw_state == 0) {
         logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d, bird route %d", at, p[0], p[1], p[2], hp, aw_bird_route(me));
-        if (aw_put(me, above, "held above the plate")) g_aw_state = 1, g_aw_since = GetTickCount();
+        aw_level15("arrival on the island");
+        if (aw_put(me, above, g_aw_role == 2 ? "held above the south spot" : "held above the north spot")) g_aw_state = 1, g_aw_since = GetTickCount();
         return;
     }
     if (g_aw_state == 1) {
@@ -188,12 +191,12 @@ static void arena_world_frame(int in_exped) {
         float hy = r == 1 && aw_local(hit, hl) ? hl[1] : -1e9f;
         char loaded[200];
         aw_loaded(loaded, sizeof loaded);
-        logf("arena-world: waiting %.1f s: block %08x position %.1f %.1f %.1f, bird route %d, ray down at the plate: %s %.2f (id %08x); loaded:%s",
+        logf("arena-world: waiting %.1f s: block %08x position %.1f %.1f %.1f, bird route %d, ray down at the spot: %s %.2f (id %08x); loaded:%s",
              (GetTickCount() - g_aw_since) / 1000.0, at, p[0], p[1], p[2], aw_bird_route(me),
              r == 1 ? "hit, arena-tile y" : r == 0 ? "nothing" : r == -1 ? "no physics" : "no frame", hy, r == 1 ? id : 0, loaded);
         if (hy > ARENA_PLATE[1] - 1 && hy < ARENA_PLATE[1] + 3) {
-            float on[3] = {ARENA_PLATE[0], hy + 2, ARENA_PLATE[2]};
-            if (aw_put(me, on, "on the plate")) g_aw_state = 2, g_aw_since = GetTickCount();
+            float on[3] = {spot[0], hy + 2, spot[2]};
+            if (aw_put(me, on, g_aw_role == 2 ? "on the south spot" : "on the north spot")) g_aw_state = 2, g_aw_since = GetTickCount();
             static const float R[4] = {5, 10, 15, 20}, D[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // the collision's reach
             char line[400];
             size_t n = 0;

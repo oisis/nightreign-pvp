@@ -120,6 +120,16 @@ static const struct { u32 id; const char *english, *polish; } OUR_TEXT[] = {
     {131208, "You won 3 of 3 rounds\nYou won the duel", "Wygrane rundy: 3 z 3\nWygra\xc5\x82" "e\xc5\x9b pojedynek"},
 };
 #define OUR_TEXT_COUNT (sizeof OUR_TEXT / sizeof *OUR_TEXT)
+// arena-world builds only (0.4.3-arena7, the island duel): the countdown banners (FeTextEffectParam rows ARENA_TEXT_ROW
+// + 10.., after the ten above) and the joiner's notice when the host's world is gone mid-duel
+static const struct { u32 id; const char *english, *polish; } AW_TEXT[] = {
+    {131209, "3", "3"},
+    {131210, "2", "2"},
+    {131211, "1", "1"},
+    {131212, "Your opponent has left the Arena", "Przeciwnik opu\xc5\x9b" "ci\xc5\x82 Aren\xc4\x99"},
+};
+#define AW_TEXT_COUNT (sizeof AW_TEXT / sizeof *AW_TEXT)
+#define AW_COUNT_ROWS 3  // the countdown: rows ARENA_TEXT_ROW + 10.. with texts 131209..
 // Our item's texts (item_dlc01.msgbnd: GoodsName / GoodsInfo / GoodsCaption, id = the goods id). The caption names no
 // boss: it is the same on all five maps (owner, 2026-11-21).
 #define CHALLENGE_GOODS 1291
@@ -1097,9 +1107,9 @@ static buf param_insert_range(buf p, int template_id, int first_id, u32 n, u64 s
 #define FE_TEXT_PARAM "\\FeTextEffectParam.param"
 #define ARENA_TEXT_ROW 9600
 #define ARENA_TEXT_COUNT 10
-static buf arena_text_rows(buf p) {
+static buf arena_text_rows(buf p, int count) {  // count: ARENA_TEXT_COUNT, + AW_COUNT_ROWS with arena-world (the countdown)
     buf cur = bnd4_copy(p);
-    for (int i = 0; cur.p && i < ARENA_TEXT_COUNT; i++) {
+    for (int i = 0; cur.p && i < count; i++) {
         u8 *row = NULL;
         buf next = param_insert_sorted(cur, 4200, ARENA_TEXT_ROW + i, 0x20, &row);
         free(cur.p);
@@ -2462,7 +2472,7 @@ static int build_regulation(const char *game_dir) {
     } else {
         hub_rock_hits(bundle);
         int fte_index = bnd4_find(bundle, FE_TEXT_PARAM);
-        buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index)) : (buf){0};
+        buf fte = fte_index >= 0 ? arena_text_rows(bnd4_file(bundle, fte_index), ARENA_TEXT_COUNT + (g_set[S_ARENA_WORLD] ? AW_COUNT_ROWS : 0)) : (buf){0};
         if (!fte.p) logf_("The game's FeTextEffectParam looks different than expected: the Arena's result banners are left out");
         // effectEndurance stays -1 (the template's): until removed; death removes it
         team_row[0x16D] = 16;                // changeTeamType 16
@@ -3000,9 +3010,11 @@ static int build_text(const char *game_dir, buf bhd, const char *bdt, const char
         if (target < 0 || !fmg_parse(bnd4_file(bundle, target), &dst)) {
             ok = 0, logf_("%s: unexpected text bundle layout", lang);
         } else {
-            static u8 wide[OUR_TEXT_COUNT][512];
+            static u8 wide[OUR_TEXT_COUNT][512], aw_wide[AW_TEXT_COUNT][512];
             for (size_t i = 0; i < OUR_TEXT_COUNT; i++)
                 fmg_set(&dst, OUR_TEXT[i].id, wide[i], utf8_to_utf16(polish ? OUR_TEXT[i].polish : OUR_TEXT[i].english, wide[i]));
+            for (size_t i = 0; g_set[S_ARENA_WORLD] && i < AW_TEXT_COUNT; i++)
+                fmg_set(&dst, AW_TEXT[i].id, aw_wide[i], utf8_to_utf16(polish ? AW_TEXT[i].polish : AW_TEXT[i].english, aw_wide[i]));
             buf table = fmg_write(&dst), patched = bnd4_replace(bundle, target, table), dcx = dcx_write(patched);
             snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "msg" SEP "%s" SEP "menu_dlc01.msgbnd.dcx", g_app, lang);
             ok = write_file(path, dcx.p, dcx.n);
@@ -4606,7 +4618,7 @@ int core_build(const char *game_dir) {
     // BUILD_FORMAT: bump when the set of files the launcher builds changes.
     snprintf(stamp, sizeof stamp, "%016llx%016llx", (unsigned long long)fnv1a64(enc.p, enc.n),
              (unsigned long long)(fnv1a64(dll.p, dll.n) + BUILD_FORMAT +
-                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53)));
+                                     ((u64)(map_draw_group() + 1) << 49) + ((u64)one_region() << 53) + ((u64)(g_set[S_ARENA_WORLD] != 0) << 55)));
     free(dll.p);
     buf old_stamp = read_file(stamp_path);
     int same = old_stamp.n == 32 && !memcmp(old_stamp.p, stamp, 32);
