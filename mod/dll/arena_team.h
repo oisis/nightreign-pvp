@@ -11,8 +11,8 @@
 // 0x399a120) say 16 -> 16 Friend, so team B's members do not hurt each other; restored once the island is left.
 // Lobby data: every machine its member data AT_READY_KEY (weapon level, once on the island) and AT_OUT_KEY (the round
 // it is out in); the host its lobby data AT_TEAMS_KEY (the other members' Steam ids in team order) and AT_GAME_KEY
-// (weapon target, the rounds' winners 'A' / 'B' / 'D', '.' undecided). Each machine runs the rounds for its own
-// character as the duel does (its fort's spot, HP, flasks, level 15, the countdown with HP held, COMMENCE); out (HP 1,
+// (the players' highest weapon level, only logged: every weapon goes to AW_WEAPON_TIER; the rounds' winners 'A' / 'B' /
+// 'D', '.' undecided). Each machine runs the rounds for its own character as the duel does (its fort's spot, HP, flasks, level 15, the countdown with HP held, COMMENCE); out (HP 1,
 // downed, a death, off the island) it shows YOU DIED and goes to its fort's bench, held there with HP full; the host
 // decides a round once a whole team is out ('D' both). Always three rounds; VICTORY / DEFEAT (none on a tie) and "You
 // won N of 3 rounds", then home as the duel goes. Fewer others in the world than the teams have, 10 s: "Your opponent
@@ -138,9 +138,26 @@ static void at_publish(void) {  // host: the game key from the weapon target and
     snprintf(g_at_game, sizeof g_at_game, "%d,%.3s", g_at_wlvl, g_at_res);
     lobby_set(AT_GAME_KEY, g_at_game);
 }
+// The forts' 12 chests (launcher build_team_tile: Treasure + ObjAct, ObjAct flags AT_CHEST_FLAG + 0..11) closed again at
+// every round start on every machine: the chest's state (CSObjActTreasureBoxState, vtable 0x142c290e0) reads its flag
+// anew each time (0x1405d6750 -> 0x5e7260), its opening sets it (0x1405d6770). Logged: how many were open, and any flag
+// without a block (-1: its writes are dropped, the chest would never close).
+#define AT_CHEST_FLAG 1042397200
+#define AT_CHESTS 12
+static void at_chests_close(void) {
+    char *man = flag_man();
+    int open = 0, none = 0;
+    for (int k = 0; man && k < AT_CHESTS; k++) {
+        int st = flag_state_in(man, AT_CHEST_FLAG + k);
+        open += st == 1, none += st < 0;
+        if (st == 1) two_flag(AT_CHEST_FLAG + k, 1, 0);
+    }
+    logf("team arena: the forts' chests closed for the round: %d were open, %d flags without a block%s", open, none, man ? "" : " (no flag manager)");
+}
 static void at_round_start(char *me, int first) {
     float s[3];
     g_at_out = 0, g_at_fell = 0, g_aw_died = 0;
+    at_chests_close();
     at_spot(s);
     at_place(me, s, g_at_slot < g_at ? "team arena round start: fort A" : "team arena round start: fort B");
     arena_refill(me);
@@ -159,10 +176,10 @@ static void at_begin(char *me, int target) {
     if (g_at_slot >= g_at) ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, TEAM_TEST_SPEFFECT, 0);
     aw_level15("team arena: level 15");
     arena_add(me, ARENA_NODEAD);
-    if (pd) own = aw_weapon_top(pd, line, sizeof line);  // own top now (the host's g_at_wlvl already holds the target)
-    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, target %d", g_at_slot, g_at_slot < g_at ? 'A' : 'B',
-         g_aw_role == 1 ? "host" : "joiner", line, own, target);
-    if (pd && target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, whatever our top (never lowers)
+    if (pd) own = aw_weapon_top(pd, line, sizeof line);
+    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, the players' highest %d; every hand weapon to %d (purple)",
+         g_at_slot, g_at_slot < g_at ? 'A' : 'B', g_aw_role == 1 ? "host" : "joiner", line, own, target, AW_WEAPON_TIER);
+    if (pd) aw_weapons_tier(pd);
     at_round_start(me, 1);
 }
 static void at_upkeep(char *me) {  // every 0.5 s in the match: noDead, level 15, team B's effect
@@ -301,10 +318,11 @@ static int at_frame(char *me) {
         if (g_at_st == AT_FIGHT && now - g_at_at >= 1000) {
             int hp = df_hp(me), down = me[0x710] == 1;
             if (!g_at_out && (g_aw_died || g_at_fell || (hp >= 0 && hp <= 1) || down)) {
-                g_at_out = 1, g_at_bench_at = (now + 2000) | 1;
+                g_at_out = 1, g_at_bench_at = (now + AW_FADE_MS) | 1;  // teams7: the scene seen as long as the duel's (was 2 s)
                 at_mine(AT_OUT_KEY, round);
                 arena_banner(3000, "YOU DIED: out for this round");
-                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in 2 s", round, hp, down, g_aw_died, g_at_fell);
+                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in %d s", round, hp, down, g_aw_died, g_at_fell,
+                     AW_FADE_MS / 1000);
             }
             g_aw_died = g_at_fell = 0;
             if (g_at_out && g_at_bench_at && (int)(now - g_at_bench_at) >= 0 && alive) {

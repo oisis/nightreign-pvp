@@ -19,8 +19,8 @@
 //    banner (ARENA_TEXT_ROW..+5); after the third VICTORY (4000) / DEFEAT (4010) and "You won N of 3 rounds"
 //    (ARENA_TEXT_ROW+6+N) held AW_RESULT_MS (shown again halfway), then back to the Roundtable Hold: the joiner by
 //    join_over (the invasion's way home: Unregister, gm+0xaf1), the host by the game's game over (0x6af900, arena6);
-//  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); both weapon levels go to
-//    the higher of the two (aw_weapons_raise; key AW_LVL_KEY);
+//  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); every hand weapon goes to
+//    purple (aw_weapons_tier, AW_WEAPON_TIER; the key AW_LVL_KEY is only the ready now);
 //  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold; while it is
 //    gone the countdown is held (aw_count_held).
 #define AW_WAIT_S 180
@@ -29,6 +29,7 @@
 #define AW_LVL_KEY "nrpvp_awlvl"
 #define AW_FADE_MS 5000  // a round's end: our fade to black this long after YOU DIED / RIVAL FELLED (teams6: the death is seen first)
 #define AW_EMPTY_WEAPON 110000  // the game's empty weapon slot (0x1401f46f0)
+#define AW_WEAPON_TIER 2        // owner (teams7): every hand weapon purple, raised or lowered (0 grey, 1 blue, 2 purple, 3 gold)
 enum { AWD_WAIT, AWD_COUNT, AWD_FIGHT, AWD_ROUND_OVER, AWD_RESULT, AWD_OVER };
 static int g_awd, g_awd_cd, g_awd_lost, g_awd_won, g_awd_final, g_awd_after, g_awd_after2, g_awd_fell, g_awd_wlvl, g_awd_wlvl_done;
 static DWORD g_awd_at, g_awd_seen, g_awd_gone, g_awd_wait0, g_awd_wait_ms, g_awd_next, g_awd_round_next;
@@ -138,8 +139,9 @@ static int aw_entry_idle(char *ctrl) {
 // ChrAsm (player data +0x270): 0x1403818c0(asm, i) the weapon id of hand slot i (0..5, the ids at +0x9c, the slot through
 // 0x140381220 as 0x140381890 reads the handles). An id is the EquipParamWeapon row (a multiple of 100) + the level:
 // 0x140ea7fc0(ref, id) puts the row at ref+8 and the ReinforceParamWeapon row (reinforceTypeId +0xda + level) at
-// ref+0x20 (0x140ea9a60). The weapon's level as the game shows it: rarity (row +0x240) + level (0x1406a4c00); the
-// reinforce rows go to rarity + level 3 (legendary).
+// ref+0x20 (0x140ea9a60). The weapon's level as the game shows it: rarity (row +0x240) + level (0x1406a4c00, the
+// colour: 0 grey [Common], 1 blue [Uncommon], 2 purple [Rare], 3 gold [Legendary], as the rows' names); the reinforce
+// rows go to rarity + level 3 (legendary).
 static int aw_weapon_valid(unsigned id) { return (int)id > 0 && id != AW_EMPTY_WEAPON; }
 static unsigned aw_weapon_id(char *pd, int i) { return ((unsigned (*)(char *, int))(g_base + 0x3818c0))(pd + 0x270, i); }
 static char *aw_weapon_row(unsigned id, int *reinforced) {
@@ -165,29 +167,33 @@ static int aw_weapon_top(char *pd, char *line, size_t cap) {  // the highest sho
     }
     return top;
 }
-// Raise each hand weapon to the shown level target (never lower), as the smithing table's commit does: 0x1408093b0 ->
-// 0x1401f3500(EquipGameData pd+0x1d8, inventory index, new id) swaps the item's id and equips it again, then
-// 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
-static void aw_weapons_raise(char *pd, int target) {
+// Each hand weapon to the shown level AW_WEAPON_TIER (raised or lowered), as the smithing table's commit does:
+// 0x1408093b0 -> 0x1401f3500(EquipGameData pd+0x1d8, inventory index, new id) swaps the item's id and equips it again,
+// then 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
+// A level without a reinforce row: the nearest one towards the tier. A rarity above the tier (gold base, level 0
+// already) cannot go lower: kept, logged.
+static void aw_weapons_tier(char *pd) {
     int changed = 0;
     for (int i = 0; i < 6; i++) {
         unsigned id = aw_weapon_id(pd, i);
         char *row = aw_weapon_valid(id) ? aw_weapon_row(id, NULL) : NULL;
         if (!row) continue;
-        int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = target - rarity, ok = 0;
-        if (want > 3 - rarity) want = 3 - rarity;
-        for (; want > lv; want--)
-            if (aw_weapon_row(id - lv + want, &ok), ok) break;  // a level with a reinforce row only
-        if (want <= lv) continue;
+        int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = AW_WEAPON_TIER - rarity, ok = 0;
+        if (want < 0) {
+            logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
+            continue;
+        }
+        while (want != lv && (aw_weapon_row(id - lv + want, &ok), !ok)) want += want > lv ? -1 : 1;  // a level with a reinforce row only
+        if (want == lv) continue;
         int idx = ((int (*)(char *, int))(g_base + 0x1f2130))(pd + 0x1d8, i);
         if (idx < 0) {
-            logf("arena-world duel: weapon slot %d (%u): no inventory index, level not raised", i, id);
+            logf("arena-world: weapon slot %d (%u): no inventory index, level not changed", i, id);
             continue;
         }
         ((void (*)(char *, int, unsigned))(g_base + 0x1f3500))(pd + 0x1d8, idx, id - lv + want);
         changed = 1;
-        logf("arena-world duel: weapon slot %d: %u (rarity %d + level %d) -> %u (shown level %d), now %u", i, id, rarity, lv, id - lv + want,
-             rarity + want, aw_weapon_id(pd, i));
+        logf("arena-world: weapon slot %d: %u (rarity %d + level %d) -> %u (shown level %d), now %u", i, id, rarity, lv, id - lv + want, rarity + want,
+             aw_weapon_id(pd, i));
     }
     char *me = local_player();
     if (changed && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
@@ -222,15 +228,60 @@ static int aw_equip_kept(char *pd, const unsigned keep[6], const char *why, int 
          line, added, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2), aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
     return added;
 }
+// The pouch (teams7, owner: the Sparring Grounds' goods do not come along). The resets empty the inventory and the 18
+// quick item slots (0x14020d090: 0x1401f6660, 0x1401f7620), as every expedition start and the hub's load do (vanilla:
+// borrowed goods stay in the Sparring Grounds). For an Arena the goods in the quick slots are put back after a reset the
+// way the start's class goods are (0x140204e80): 0x1406a02f0(gaitem manager, &handle, goods id), 0x1401f0160(pd+0x1d8,
+// &handle, count, handle byte 4, 0, 0) -> inventory index, 0x1406c1c80 (release), 0x1401f3960(pd+0x1d8, slot, index),
+// then 0x1401f3990 (the chosen slot). The slots: EquipItemData pd+0x420, slot s (0x20..0x31) {handle, inventory index}
+// at +8 + (s - 0x20) * 8 (0x1401f7840), its inventory at +0x98; a goods handle 0xb0000000 | id; the count 0x1401f5ca0(
+// inventory, index). Only goods the Sparring Grounds lend (EquipParamGoods +0x49 bit 3, 0x140e8d840): no flask twice.
+typedef struct { unsigned id[18], n[18]; } aw_pouch;
+static void aw_pouch_read(char *pd, aw_pouch *p) {
+    char *eid = pd + 0x420, *inv = *(char **)(eid + 0x98);
+    for (int s = 0; s < 18; s++) {
+        unsigned h = *(unsigned *)(eid + 8 + s * 8);
+        int idx = *(int *)(eid + 12 + s * 8);
+        _Alignas(16) int ref[4] = {-1, 0, 0, 0};
+        p->id[s] = p->n[s] = 0;
+        if (h >> 28 != 0xb || idx < 0 || !inv) continue;
+        ((void (*)(int *, unsigned))(g_base + 0xe8d840))(ref, h & 0xfffffff);
+        char *row = *(char **)(ref + 2);
+        if (row && (row[0x49] & 8)) p->id[s] = h & 0xfffffff, p->n[s] = ((unsigned (*)(char *, int))(g_base + 0x1f5ca0))(inv, idx);
+    }
+}
+static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
+    char *gm = *(char **)(g_base + 0x3c131c8), *eid = pd + 0x420, line[400];
+    size_t n = 0;
+    int added = 0;
+    line[0] = 0;
+    for (int s = 0; gm && s < 18; s++) {
+        if (!want->id[s] || !want->n[s]) continue;
+        unsigned h = *(unsigned *)(eid + 8 + s * 8);
+        if (h >> 28 == 0xb && (h & 0xfffffff) == want->id[s] && *(int *)(eid + 12 + s * 8) >= 0) continue;  // still there
+        _Alignas(16) unsigned hd[4] = {0};  // the handle (byte 4 goes to 0x1401f0160, as at 0x1402051ac)
+        ((void *(*)(char *, unsigned *, unsigned))(g_base + 0x6a02f0))(gm, hd, want->id[s]);
+        int idx = ((int (*)(char *, unsigned *, int, unsigned char, unsigned char, unsigned char))(g_base + 0x1f0160))(pd + 0x1d8, hd, (int)want->n[s],
+                                                                                                           ((unsigned char *)hd)[4], 0, 0);
+        ((void (*)(unsigned *))(g_base + 0x6c1c80))(hd);
+        if (idx >= 0) ((void (*)(char *, int, int))(g_base + 0x1f3960))(pd + 0x1d8, 0x20 + s, idx), added++;
+        if (n + 32 < sizeof line) n += snprintf(line + n, sizeof line - n, " slot %d: %u x%u (index %d)", s, want->id[s], want->n[s], idx);
+    }
+    if (added) ((void (*)(char *))(g_base + 0x1f3990))(pd + 0x1d8);
+    logf("arena-world: %s: the pouch's lent goods put back: %d%s", why, added, line);
+}
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     unsigned keep[6] = {0};
     int on = g_arena_world && pd && !IsBadReadPtr(pd, 0x400);
+    aw_pouch pouch = {0};
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    if (on) aw_pouch_read(pd, &pouch);
     ((void (*)(void *, char *, unsigned))(g_base + 0x202aa0))(gdm, pd, init_id);
     if (!on) return (void)logf("arena-world: the start's loadout reset ran (init %u), not an Arena start: left as the game's", init_id);
     char why[64];
     snprintf(why, sizeof why, "the start's loadout reset (init %u)", init_id);
     aw_equip_kept(pd, keep, why, 1);
+    aw_pouch_put(pd, &pouch, why);
 }
 // The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
 // the flask line "set at 200ed7" is inside it): GameDataMan::Reset_forEnterIngameTutorial 0x140200af0 (void; the player
@@ -243,18 +294,30 @@ static void aw_enter_reset_hook(void) {
     char *pd = aw_pd();
     unsigned keep[6] = {0};
     int on = g_arena_world && pd;
+    aw_pouch pouch = {0};
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    if (on) aw_pouch_read(pd, &pouch);
+    unsigned rel[6] = {0};  // teams7 check: the relics (ChrAsm slots 26..31, pd+0x2f4) stay through it unless GameDataMan +0xd8 is 1
+    for (int i = 0; on && i < 6; i++) rel[i] = *(unsigned *)(pd + 0x2f4 + 4 * i);
     ((void (*)(void))(g_base + 0x200af0))();
-    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
+    char *gdm = *(char **)(g_base + 0x3c078d0);
+    if (on)
+        logf("arena-world: relics through the map load's reset (GameDataMan +0xd8 %u +0xda %u): %x %x %x %x %x %x -> %x %x %x %x %x %x",
+             gdm ? (unsigned char)gdm[0xd8] : 255, gdm ? (unsigned char)gdm[0xda] : 255, rel[0], rel[1], rel[2], rel[3], rel[4], rel[5],
+             *(unsigned *)(pd + 0x2f4), *(unsigned *)(pd + 0x2f8), *(unsigned *)(pd + 0x2fc), *(unsigned *)(pd + 0x300), *(unsigned *)(pd + 0x304),
+             *(unsigned *)(pd + 0x308));
+    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0), aw_pouch_put(pd, &pouch, "the map load's loadout reset");
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
 // equipped again once back in the Roundtable Hold (3 s after our character is there) wherever a slot holds another id.
 // Back from an expedition the hub had the class's weapon only (Deck arena7 01:29:29: 5 of 6 slots 110000): the
 // borrowed Sparring Grounds weapons (EquipParamWeapon enableSparringGrounds 1, flag 0) do not come back by themselves.
+static aw_pouch g_aw_hub_pouch;  // the hub's lent goods in the quick slots at the Arena entry
 static void aw_hub_snapshot(void) {
     char *pd = aw_pd();
     g_aw_hub_kept = pd != NULL, g_aw_hub_restore = 0;
     for (int i = 0; pd && i < 6; i++) g_aw_hub_weapons[i] = aw_weapon_id(pd, i);
+    if (pd) aw_pouch_read(pd, &g_aw_hub_pouch);
     logf("arena-world: the hub's hand weapons at the Arena entry: %u %u %u %u %u %u", g_aw_hub_weapons[0], g_aw_hub_weapons[1], g_aw_hub_weapons[2],
          g_aw_hub_weapons[3], g_aw_hub_weapons[4], g_aw_hub_weapons[5]);
 }
@@ -266,6 +329,7 @@ static void aw_hub_restore_frame(void) {  // every frame out of the island (aren
     if ((int)(GetTickCount() - since) < 3000 || !pd) return;
     g_aw_hub_restore = 0, since = 0;
     aw_equip_kept(pd, g_aw_hub_weapons, "back in the Roundtable Hold: the hub's loadout from before the Arena", 1);
+    aw_pouch_put(pd, &g_aw_hub_pouch, "back in the Roundtable Hold");
 }
 
 // --- The duel ---------------------------------------------------------------------------------------------------------
@@ -317,7 +381,7 @@ static void aw_duel_begin(char *me) {
     logf("arena-world duel: begins (role %s): own weapons (id:shown level)%s, highest %d (published at the ready)", g_aw_role == 2 ? "joiner" : "host", line, g_awd_wlvl);
     aw_round_start(me, 1);
 }
-static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect, the weapon levels
+static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect
     DWORD now = GetTickCount();
     if ((int)(now - g_awd_next) < 0) return;
     g_awd_next = now + 500;
@@ -328,12 +392,12 @@ static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, t
         logf("arena-world duel: team effect %d was off: put on again", TEAM_TEST_SPEFFECT);
     }
     if (!g_awd_wlvl_done) {
-        int theirs = arena_get(AW_LVL_KEY, -100), target = theirs > g_awd_wlvl ? theirs : g_awd_wlvl;
         char *pd = aw_pd();
-        if (theirs == -100 || !pd) return;
+        if (!pd) return;
         g_awd_wlvl_done = 1;
-        logf("arena-world duel: weapon levels: ours %d, the opponent's %d: both to %d", g_awd_wlvl, theirs, target);
-        if (target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, not only when our top is lower (never lowers)
+        logf("arena-world duel: weapon levels: ours up to %d, the opponent's up to %d: every hand weapon to %d (purple)", g_awd_wlvl, arena_get(AW_LVL_KEY, -100),
+             AW_WEAPON_TIER);
+        aw_weapons_tier(pd);
     }
 }
 static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round when fighting, else just back on the spot

@@ -1845,6 +1845,76 @@ static void chr_desc(char *c, char *out, size_t n) {
     if (c && companion_npc(c)) snprintf(out, n, "companion NpcParam %d (team %u, ours %d)", *(int *)(c + 0x68), team, our_speffect_active(c));
     else snprintf(out, n, "%s (team %u, ours %d)", chr_who(c), team, c ? our_speffect_active(c) : -1);
 }
+// Gold weapons in PvP (teams8, owner): a gold-base weapon (EquipParamWeapon rarity +0x240 = 3; it cannot be lowered to
+// purple, arena_duel.h) hits a player as a purple one would. The factor from the game's own purple -> gold step:
+// ReinforceParamWeapon 300 (Rare) -> 301 (Rare +1) raises every attack rate 1.00 -> 1.14 (Common +2 -> +3 1.50 -> 1.70,
+// Uncommon +1 -> +2 1.21 -> 1.37: 1.13 each); the 26 [Legendary] weapons' base attack against the median [Rare] of
+// their weapon type: 1.115 (median). So the damage x 100 / 114. The hit's weapon: hit +0x190 (EquipParamWeapon id, as
+// the art gauge reads it, 0x1406cc087); a skill's bullets may carry none (0x1405340ec writes -1), so the gold weapons'
+// skill rows count too: AtkParam_Pc ranges holding only "[AoW <a Legendary weapon>]" rows (186 rows, from the param's
+// names; Starscourge Greatsword's Starcaller Cry, gravity included, is 300405900..921). Player against player of
+// different sides only (invasions, the Arena); PvE unchanged. Logged once per AtkParam row (at most 200).
+#define GOLD_PVP_PCT 88  // 100 / 1.14
+// The hit's damage is taken off HP inside the receive (0x43be60 at 0x43bfde: arena_hp_floor); +0x280 is not final when
+// the receive starts (it is worked out in 0x43d260), so the gold hit is marked here and scaled there.
+static struct { int on, kind, id, weapon; } g_gold_hit;
+static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 300310906}, {300314900, 300317916}, {300405900, 300405921},
+                                            {300408900, 300408911}, {300710900, 300710905}, {300810900, 300810911}, {300900200, 300900222},
+                                            {301115900, 301115915}, {301202900, 301202901}, {301504900, 301511900}, {301711900, 301711945},
+                                            {302006900, 302006914}, {302106900, 302106910}, {302305900, 302305940}, {303309900, 303400002},
+                                            {303400600, 303400605}, {303400900, 303400990}, {303401200, 303401202}};
+static int aw_weapon_valid(unsigned id);
+static char *aw_weapon_row(unsigned id, int *reinforced);
+static int gold_hit(char *hit, int kind, int id, int *weapon) {
+    *weapon = *(int *)(hit + 0x190);
+    char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
+    if (row && (unsigned char)row[0x240] == 3) return 1;
+    for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
+        if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
+    return 0;
+}
+// The Executor's beast charges its owner's art gauge (teams8, owner). The game's gain from a hit (0x43d260 at 0x43e2e6,
+// 0x14048bb90) asks for the attacker to be the local PlayerIns (0x1403d4180), so the beast (NpcParam 100000, a character
+// of its own) never charges it, on players or NPCs, though its rows (AtkParam_Npc 10100..10990) carry
+// ultimateChargeCorrection 100. An NPC's hit on a player is worked out on the victim's machine, so the victim tells the
+// owner: in the Arena, a hit by another's beast on our player that the game would credit (0x14052f780 no damage, hit
+// +0x2c1 bit 3: not) goes out as packet 0x7d (0x140df24d0, to every member) of our own kind BEAST_GAUGE_KIND, which the
+// game's reader skips (kinds 0..2, 0x1405205eb). Every member reads it in mark_recv_hook; the one whose beast
+// (CSChrMajyuuModule [[me+0x1b8]+0x190], vtable 0x142c13008, 0x140457e50) has that handle works out the amount as the
+// game does for its own hit, 0x1406cc030 over the fields it reads (+0x40 row, +0x44 kind, +0x190 weapon: our right hand
+// weapon, the beast has none and no weapon gives 0; +0x25c), and adds it: 0x14048bb90(our gauge [[me+0x1b8]+0x148]).
+#define BEAST_GAUGE_KIND 0x4e
+static void diag_ult_gain(char *ult, float amount);
+static char *aw_pd(void);
+static unsigned aw_weapon_id(char *pd, int i);
+static char *our_beast(char **ult) {
+    char *me = local_player(), **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    int ok = mods && !IsBadReadPtr(mods, 0x198);
+    char *mj = ok ? *(char **)((char *)mods + 0x190) : NULL;
+    *ult = ok ? *(char **)((char *)mods + 0x148) : NULL;
+    return mj && !IsBadReadPtr(mj, 0x18) && *(void **)mj == g_base + 0x2c13008 ? ((char *(*)(char *))(g_base + 0x457e50))(mj) : NULL;
+}
+static void beast_gauge_send(char *beast, char *hit) {  // victim side: another's beast hit our player
+    static int lines;
+    char *net = *(char **)(g_base + 0x3c21ec8), *ult;
+    if (beast == our_beast(&ult) || !net) return;
+    int skip = ((unsigned char (*)(char *))(g_base + 0x52f780))(hit) || (hit[0x2c1] & 8);
+    if (lines < 40) lines++, logf("diag ult: a beast's hit on us (AtkParam %d kind %d)%s", *(int *)(hit + 0x40), *(int *)(hit + 0x44), skip ? ": no gain by the game's tests" : ": sent to its owner");
+    if (skip) return;
+    unsigned char buf[0x18] = {0};
+    memcpy(buf, beast + 0x78, 8), memcpy(buf + 8, hit + 0x40, 4), memcpy(buf + 0xc, hit + 0x25c, 4), buf[0x10] = BEAST_GAUGE_KIND, buf[0x11] = (unsigned char)*(int *)(hit + 0x44);
+    ((void (*)(char *, int, void *, int))(g_base + 0xdf24d0))(net, 0x7d, buf, 0x18);
+}
+static void beast_gauge_recv(unsigned char *buf) {  // owner side
+    static int lines;
+    char *ult, *beast = our_beast(&ult), *me = local_player(), *pd = aw_pd();
+    int ours = beast && memcmp(beast + 0x78, buf, 8) == 0;
+    if (lines < 40) lines++, logf("diag ult: a beast's hit reported (AtkParam %d)%s", *(int *)(buf + 8), ours ? ": our beast, credited" : ": not our beast");
+    if (!ours || !ult || !me || !pd) return;
+    _Alignas(16) char h[0x300] = {0};
+    memcpy(h + 0x40, buf + 8, 4), *(int *)(h + 0x44) = buf[0x11], *(int *)(h + 0x190) = (int)aw_weapon_id(pd, 0), memcpy(h + 0x25c, buf + 0xc, 4);
+    diag_ult_gain(ult, ((float (*)(char *, char *))(g_base + 0x6cc030))(h, *(char **)(me + 0x190)));
+}
 static void player_hit_hook(char *module, long long *attacker, char *hit) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     char *att = NULL;
@@ -1856,10 +1926,15 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int n = g_settings[S_ULT_PVP], d0 = pvp ? *(int *)(hit + 0x280) : 0, hp0 = pvp ? chr_hp(victim) : 0;
     float f0 = pvp ? *(float *)(hit + 0x144) : 0;
     if (ult && n > 0 && n != 100) *(int *)(hit + 0x280) = (int)((long long)d0 * n / 100), *(float *)(hit + 0x144) = f0 * (float)n / 100.0f;
+    int weapon = -1, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon) : 0;
+    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon;  // arena_hp_floor scales the HP change
     int dk = hit && victim && att && att != victim ? *(int *)(hit + 0x44) : -1, did = dk >= 0 ? *(int *)(hit + 0x40) : -1;
     const char *dkind = dk >= 0 && (chr_is_player(att) || companion_npc(att)) ? skill_row_kind(dk, did, att) : NULL;
     int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
     ((void (*)(char *, long long *, char *))(g_base + RVA_PLAYER_HIT_RECV))(module, attacker, hit);
+    g_gold_hit.on = 0;
+    if (g_arena_world && att && victim == local_player() && !IsBadReadPtr(att, 0x80) && *(int *)(att + 0x68) == 100000 && !IsBadReadPtr(hit, 0x2c4))
+        beast_gauge_send(att, hit);
     static int dlines;
     if (dkind && dlines < 400 && (g_diag_pvp || our_speffect_active(att) == 1 || our_speffect_active(victim) == 1) && !diag_seen(att, victim, did, 500)) {
         char a[96], v[96];
@@ -2117,7 +2192,25 @@ static unsigned long long mark_write(char *module, unsigned long long a, void *b
     mark_log("%s: mark write on %s (%p, NpcParam %d)", where, chr_who(v), (void *)v, v && !IsBadReadPtr(v + 0x68, 4) ? *(int *)(v + 0x68) : -1);
     return ((unsigned long long (*)(char *, unsigned long long, void *, unsigned long long))(g_base + 0x488840))(module, a, b, c);
 }
-static unsigned long long mark_write_hit(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "hit"); }
+// teams7: a mark on another player made by our hit. 0x140488840 keeps a mark only where 0x140519ef0 says the victim's
+// map block is ours and else sends 0x7d kind 0 to that block's owner: a player has neither (handle ffffffff ..., dev.96
+// 22:17:36), so the mark was kept nowhere, while the marked-part bonus is decided where the hit is (0x4885f0 in the damage
+// calculation; PvP hits on the attacker's machine). Here it is done as the owner branch does it (0x1404888dd..0x1404889b5):
+// the mark on our copy of the victim (0x1404886a0(module, part, value), what a received kind 1 does at 0x140520627) and
+// 0x7d kind 1 to every member (0x140df24d0: victim handle, attacker handle, kind, part, value at +0x14).
+static unsigned long long mark_write_hit(char *m, unsigned long long part, void *atk, unsigned long long value) {
+    char *v = m ? ((char *(*)(void *))(g_base + 0x42c120))(m) : NULL, *me = local_player(), *net = *(char **)(g_base + 0x3c21ec8);
+    if (v && me && net && v != me && !IsBadReadPtr(v, 0x80) && chr_is_player(v) && atk && !IsBadReadPtr(atk, 8) &&
+        *(unsigned long long *)atk == *(unsigned long long *)(me + 0x78)) {
+        unsigned char buf[0x18] = {0};
+        memcpy(buf, v + 0x78, 8), memcpy(buf + 8, atk, 8), buf[0x10] = 1, buf[0x11] = (unsigned char)part, *(unsigned short *)(buf + 0x14) = (unsigned short)value;
+        ((void (*)(char *, unsigned char, short))(g_base + 0x4886a0))(m, (unsigned char)part, (short)value);
+        ((void (*)(char *, int, void *, int))(g_base + 0xdf24d0))(net, 0x7d, buf, 0x18);
+        mark_log("hit: mark on another player kept here and sent to every member (part %u, value %d)", (unsigned)(part & 0xff), (short)value);
+        return 0;
+    }
+    return mark_write(m, part, atk, value, "hit");
+}
 static unsigned long long mark_write_recv(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "packet 0x7d"); }
 static unsigned long long mark_send_hook(void *wcm, unsigned *handle, unsigned long long type, unsigned char *buf, unsigned long long size) {
     mark_log("packet 0x%llx sent (to the owner of handle %08x %08x; %llu bytes, kind %u)", type & 0xffffffff, handle ? handle[0] : 0, handle ? handle[1] : 0,
@@ -2129,7 +2222,8 @@ static int mark_recv_hook(void *sm, int type, unsigned char *buf, int size) {
     if (n == 0x18) {
         char hex[49];
         for (int i = 0; i < 24; i++) sprintf(hex + 2 * i, "%02x", buf[i]);
-        mark_log("packet 0x7d received: %s (kind %u)", hex, buf[0x10]);
+        if (buf[0x10] == BEAST_GAUGE_KIND) beast_gauge_recv(buf);
+        else mark_log("packet 0x7d received: %s (kind %u)", hex, buf[0x10]);
     } else if (n) mark_log("packet 0x7d read with %d bytes (not 24): skipped by the game", n);
     return n;
 }
@@ -2146,7 +2240,50 @@ static char *mark_find_hook(void *wcm, unsigned *handle) {
     else mark_log("packet 0x7d: for %s", chr_who(c));
     return c;
 }
+// HP floor (teams7, owner's option 1A): noDead 90071614 did not hold on this path (dev.96: "HP 42 -> 0 ... path
+// 0x43d260, noDead 1 -> 1"; a death, the game's revive and ~23 s of black). 0x43be60 takes a hit's damage off HP at
+// 0x43bfde: 0x140426130(data module, -hit +0x280, ...) -> 0x140427bc0 (HP + delta). For the local player while it has
+// the Arena's noDead (every Arena and the hub duel), a hit that would take HP below 1 takes it to 1: the round is lost
+// at HP 1 at once (the duel / team check), no death, no revive.
+static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, unsigned long long b, float c, float e, unsigned long long f) {
+    if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
+        int d0 = d;
+        d = (int)((long long)d * GOLD_PVP_PCT / 100);
+        static unsigned seen[200];
+        static int nseen;
+        int k = 0;
+        while (k < nseen && seen[k] != (unsigned)g_gold_hit.id) k++;
+        if (k == nseen && nseen < 200)
+            seen[nseen++] = (unsigned)g_gold_hit.id, logf("gold pvp: AtkParam %d (%s, weapon %d): damage %d -> %d (x %d%%)", g_gold_hit.id,
+                                                          g_gold_hit.kind == 1 ? "a gold weapon" : "a gold weapon's skill row", g_gold_hit.weapon, -d0, -d,
+                                                          GOLD_PVP_PCT);
+    }
+    char *me = local_player();
+    char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    if (d < 0 && m && mods && !IsBadReadPtr(mods, 8) && *mods == m && !IsBadReadPtr(m + 0x140, 4) && *(int *)(m + 0x140) > 0 &&
+        *(int *)(m + 0x140) + d < 1 && speffect_on(me, 90071614)) {  // ARENA_NODEAD
+        static int lines;
+        if (lines++ < 100) logf("arena: HP floor: a hit of %d on HP %d stops at 1", -d, *(int *)(m + 0x140));
+        d = 1 - *(int *)(m + 0x140);
+    }
+    typedef unsigned long long (*hp_add)(char *, int, unsigned long long, unsigned long long, float, float, unsigned long long);
+    return ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+}
+// teams7 diagnostics (no behaviour change; owner: the Executor's gauge does not fill in the Arena): the only gain from a
+// hit, in the hit calculation 0x43d260 at 0x43e2e6: 0x14048bb90(art gauge [[attacker+0x1b8]+0x148], amount from
+// 0x1406cc030(hit, attacker's SpEffects)), reached for a local player attacker (0x1403d4180) whatever the victim; gauge
+// +0x14, max +0x18, +0x31 bit 2 (the call does nothing), +0x30 & 0x12 (no gain below 0). Logged in the Arena, at most 300.
+static void diag_ult_gain(char *ult, float amount) {
+    static int lines;
+    float before = ult && !IsBadReadPtr(ult, 0x34) ? *(float *)(ult + 0x14) : -1;
+    ((void (*)(char *, float))(g_base + 0x48bb90))(ult, amount);
+    if (g_arena_world && lines < 300 && before >= 0)
+        lines++, logf("diag ult: a hit's gain %.2f: gauge %.1f -> %.1f of %.1f (flags +0x30 %02x +0x31 %02x)", amount, before, *(float *)(ult + 0x14),
+                      *(float *)(ult + 0x18), (unsigned char)ult[0x30], (unsigned char)ult[0x31]);
+}
 static void diag_teams6_install(void) {
+    hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
+    hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
     hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
     hook_call(0x4366d6, 0x43d260, (void *)diag_hit_calc, "diag hp: the hit calculation");
     hook_call(0x43dadb, 0x488590, (void *)mark_attack_hook, "diag mark: marking attack");
@@ -5959,56 +6096,64 @@ static int speffect_on(char *chr, unsigned id) {
     ((void (*)(void *, unsigned))(g_base + RVA_SPEFFECT_ROW))(&ref, id);
     return effect_entry_of(chr, ref.row) != NULL;
 }
-// Companions (teams6, owner: hero skills and ultimates in PvP). The attacker's machine decides a hit by the teams of
-// attacker and target (0x436370 -> 0x52cb90, table 0x398d410). A player's NPC companions keep their NpcParam team: the
-// Executor's beast (NpcParam 100000, teamType 1) and the Revenant's spirits (137030000 / 143400000 / 149610000, teamType
-// 47) are Friend to a host (1 / 2), so an invader's never hit it. They take the owner's team 16 (our team effect 90071610)
-// while the owner has it; nobody has it outside an invasion or the Arena, so PvE is unchanged.
-//  - the beast: its player's CSChrMajyuuModule (vtable 0x142c13008, modules [chr+0x1b8] +0x190) holds the other one's
-//    handle at +0x10 (0x140457e50 gives the character); for every player in our world, so the remote ones' too;
-//  - the spirits: no owner link is known, so on their own machine only: the local player's ones, found in the game's
-//    pass over every character (ChrFinder -> 0x1405186a0, our df_chr_pass_hook; WCM+0x17558 = -1 asks for it, every 3 s
-//    while the local player has team 16), owned here by the game's own test 0x140519ef0(WCM, handle from 0x140282970).
+// Companions (teams6/7, owner: hero skills and ultimates in PvP). A player's NPC companions keep their NpcParam team:
+// the Executor's beast (NpcParam 100000, teamType 1) and the Revenant's spirits (137030000 / 143400000 / 149610000,
+// teamType 47) are Friend to a host (1 / 2) and Enemy to team 16. So a team-16 player's (our team effect 90071610)
+// companions take team 6 instead: Enemy to 1 / 2 and Friend to 16 and to itself in both relation tables (attack
+// 0x398d410, enemy 0x399a120); the other side's companions need nothing (1 / 47 are Enemy to 16 already). Nobody has
+// team 16 outside an invasion or the Arena, so PvE is unchanged.
+//  - teams6 put our effect 90071610 on them: 0x3c7fd0(chr, id, 0) in a session applies only on the machine that controls
+//    the character (0x3c80a0 returns at 0x3c8a16 otherwise), and team 16 is Enemy to the owner's own 16 in a duel. Its
+//    "owned here" test 0x140519ef0 is not ownership (summons: player slot 0 or ours) and tagged others' spirits ours.
+//  - every machine changes its own copy (hits by an NPC on a player are decided on the victim's machine, against its
+//    copy; a player's on the companion on the attacker's): the base team ChrIns+0x74 through the game's setter
+//    0x1403d77c0 (refused while it is 5), the team read 0x1403d1b30 takes it while no team effect is on the character.
+//  - the companions of a player are found in the summon pool WCM+0x9af0 (60 slots, 0x1404ae340): 0x1404ac790(pool,
+//    player number, kind 0..9), the player number as the game takes it (0x14066c6f0: PlayerIns+0x5a0 -> +8; the beast's
+//    0x140457957): the beast kind 3, the spirits from 4. Each one's own base team is put back once its player no
+//    longer has team 16 (kept here by character).
+#define COMPANION_TEAM 6
 static int companion_npc(char *c) {
     int id = c && !IsBadReadPtr(c + 0x68, 4) ? *(int *)(c + 0x68) : -1;
     return id == 100000 || id == 137030000 || id == 143400000 || id == 149610000;
 }
-static void companion_team(char *c, const char *why) {
-    if (speffect_on(c, TEAM_TEST_SPEFFECT)) return;
-    ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(c, TEAM_TEST_SPEFFECT, 0);
-    unsigned char team = 0;
-    ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &team);
-    logf("companions: NpcParam %d (%p) takes team 16 (%s): its team now %u; Revenant spirit effects on it 705060 %d 705070 %d 705080 %d",
-         *(int *)(c + 0x68), (void *)c, why, team, speffect_on(c, 705060), speffect_on(c, 705070), speffect_on(c, 705080));
-}
-static void companion_pass(char *c) {  // df_chr_pass_hook: every character, when the game re-applies its correction
-    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
-    if (!wcm || !me || c == me || !companion_npc(c) || our_speffect_active(me) != 1) return;
-    unsigned long long h = 0;
-    ((void *(*)(char *, void *))(g_base + 0x282970))(c, &h);
-    if (((unsigned char (*)(char *, void *))(g_base + 0x519ef0))(wcm, &h)) companion_team(c, "ours: owned here");
-}
-static void companion_frame(void) {  // step hook, every frame
+static void companion_frame(void) {  // step hook (in an expedition), once a second
     static DWORD next;
+    static struct { char *c; unsigned char team; } was[16];
     if ((int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 1000;
-    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN), *me = local_player();
+    char *wcm = *(char **)(g_base + RVA_WORLD_CHR_MAN);
     void **set = wcm ? (void **)(wcm + 0x9a40) : NULL;
-    if (!me || !set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return;
+    if (!set || IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16) || IsBadReadPtr(wcm + 0x9af0, 0x20)) return;
     void **vt = *(void ***)set;
     int count = ((int (*)(void *))vt[0])(set);
     for (int k = 0; k < count && k < 8; k++) {
-        char *p = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k), **mods, *m, *b;
-        if (!p || IsBadReadPtr(p, 0x200) || our_speffect_active(p) != 1) continue;
-        mods = !IsBadReadPtr(p + 0x1b8, 8) ? *(char ***)(p + 0x1b8) : NULL;
-        m = mods && !IsBadReadPtr((char *)mods + 0x190, 8) ? *(char **)((char *)mods + 0x190) : NULL;
-        if (!m || IsBadReadPtr(m, 0x18) || *(void **)m != g_base + 0x2c13008) continue;
-        b = ((char *(*)(char *))(g_base + 0x457e50))(m);
-        if (b && b != p && !IsBadReadPtr(b, 0x200) && companion_npc(b)) companion_team(b, p == me ? "our beast" : "another player's beast");
+        char *p = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)k);
+        char *gd = p && !IsBadReadPtr(p, 0x5a8) ? *(char **)(p + 0x5a0) : NULL;
+        unsigned pn = gd && !IsBadReadPtr(gd + 8, 4) ? *(unsigned *)(gd + 8) : ~0u;
+        if (pn > 3) continue;  // the pool has slots for players 0..3
+        int want = our_speffect_active(p) == 1;
+        for (int kind = 0; kind < 10; kind++) {
+            char *c = ((char *(*)(char *, unsigned, int))(g_base + 0x4ac790))(wcm + 0x9af0, pn, kind);
+            if (!c || IsBadReadPtr(c, 0x200) || !companion_npc(c)) continue;
+            int i = 0, free = -1;
+            for (; i < 16 && was[i].c != c; i++) if (free < 0 && !was[i].c) free = i;
+            unsigned char before = (unsigned char)c[CHR_BASE_TEAM], t = COMPANION_TEAM;
+            if (want && before != COMPANION_TEAM) {
+                if (i == 16 && free >= 0) was[i = free].c = c, was[i].team = before;
+                ((void (*)(char *, unsigned char *))(g_base + 0x3d77c0))(c, &t);
+            } else if (!want && i < 16) {
+                t = was[i].team, was[i].c = NULL;
+                if (before != COMPANION_TEAM) continue;
+                ((void (*)(char *, unsigned char *))(g_base + 0x3d77c0))(c, &t);
+            } else
+                continue;
+            unsigned char now = 0;
+            ((unsigned char *(*)(void *, unsigned char *))(g_base + RVA_CHR_TEAM))(c, &now);
+            logf("companions: NpcParam %d (%p; player %u%s, kind %d, controlled here %d): base team %u -> %u, team now %u", *(int *)(c + 0x68), (void *)c, pn,
+                 p == local_player() ? " (ours)" : "", kind, ((unsigned char (*)(char *))(g_base + 0x3d3fe0))(c), before, (unsigned char)c[CHR_BASE_TEAM], now);
+        }
     }
-    static DWORD pass;
-    if (our_speffect_active(me) == 1 && (int)(GetTickCount() - pass) >= 0 && !IsBadReadPtr(wcm + 0x17558, 4))
-        pass = GetTickCount() + 3000, *(int *)(wcm + 0x17558) = -1;  // the game's pass over every character next frame
 }
 // teams6 hero audit (no behaviour change): the heroes' SpEffects (700000-709999 and 5121800 Soulblood drain, 470 gravity
 // pull, 296400 spirit) gained / lost on every player of our world, 10 times a second while anyone has team 16 or in the
