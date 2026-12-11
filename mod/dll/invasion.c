@@ -4953,7 +4953,9 @@ static void lobby_mark(void) {
     if (g_party_host && !g_in_expedition) free_slots = 0;  // no invaders before the host is in its expedition
     // nor after this day's challenge (day_flow.h: a joining invader leaves at once then, df_lobby_watch); from day 2
     // (7505) on there is room again, until day 2's challenge
-    if (g_df_used && !g_hub_hosting) free_slots = 0;  // (hub-host: the last expedition's challenge does not count in the hub)
+    // (hub-host: the last expedition's challenge does not count in the hub; nor on the Arena's island, where the day flow
+    // is off and g_df_used is still the last expedition's)
+    if (g_df_used && !g_hub_hosting && !g_arena_world) free_slots = 0;
     char text[16];
     snprintf(text, sizeof text, "%u", squad);
     lobby_set(LOBBY_SQUAD_KEY, text);
