@@ -11,8 +11,8 @@
 // 0x399a120) say 16 -> 16 Friend, so team B's members do not hurt each other; restored once the island is left.
 // Lobby data: every machine its member data AT_READY_KEY (weapon level, once on the island) and AT_OUT_KEY (the round
 // it is out in); the host its lobby data AT_TEAMS_KEY (the other members' Steam ids in team order) and AT_GAME_KEY
-// (weapon target, the rounds' winners 'A' / 'B' / 'D', '.' undecided). Each machine runs the rounds for its own
-// character as the duel does (its fort's spot, HP, flasks, level 15, the countdown with HP held, COMMENCE); out (HP 1,
+// (the players' highest weapon level, only logged: every weapon goes to AW_WEAPON_TIER; the rounds' winners 'A' / 'B' /
+// 'D', '.' undecided). Each machine runs the rounds for its own character as the duel does (its fort's spot, HP, flasks, level 15, the countdown with HP held, COMMENCE); out (HP 1,
 // downed, a death, off the island) it shows YOU DIED and goes to its fort's bench, held there with HP full; the host
 // decides a round once a whole team is out ('D' both). Always three rounds; VICTORY / DEFEAT (none on a tie) and "You
 // won N of 3 rounds", then home as the duel goes. Fewer others in the world than the teams have, 10 s: "Your opponent
@@ -159,10 +159,10 @@ static void at_begin(char *me, int target) {
     if (g_at_slot >= g_at) ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, TEAM_TEST_SPEFFECT, 0);
     aw_level15("team arena: level 15");
     arena_add(me, ARENA_NODEAD);
-    if (pd) own = aw_weapon_top(pd, line, sizeof line);  // own top now (the host's g_at_wlvl already holds the target)
-    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, target %d", g_at_slot, g_at_slot < g_at ? 'A' : 'B',
-         g_aw_role == 1 ? "host" : "joiner", line, own, target);
-    if (pd && target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, whatever our top (never lowers)
+    if (pd) own = aw_weapon_top(pd, line, sizeof line);
+    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, the players' highest %d; every hand weapon to %d (purple)",
+         g_at_slot, g_at_slot < g_at ? 'A' : 'B', g_aw_role == 1 ? "host" : "joiner", line, own, target, AW_WEAPON_TIER);
+    if (pd) aw_weapons_tier(pd);
     at_round_start(me, 1);
 }
 static void at_upkeep(char *me) {  // every 0.5 s in the match: noDead, level 15, team B's effect

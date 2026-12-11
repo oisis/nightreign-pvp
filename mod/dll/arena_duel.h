@@ -19,8 +19,8 @@
 //    banner (ARENA_TEXT_ROW..+5); after the third VICTORY (4000) / DEFEAT (4010) and "You won N of 3 rounds"
 //    (ARENA_TEXT_ROW+6+N) held AW_RESULT_MS (shown again halfway), then back to the Roundtable Hold: the joiner by
 //    join_over (the invasion's way home: Unregister, gm+0xaf1), the host by the game's game over (0x6af900, arena6);
-//  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); both weapon levels go to
-//    the higher of the two (aw_weapons_raise; key AW_LVL_KEY);
+//  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); every hand weapon goes to
+//    purple (aw_weapons_tier, AW_WEAPON_TIER; the key AW_LVL_KEY is only the ready now);
 //  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold; while it is
 //    gone the countdown is held (aw_count_held).
 #define AW_WAIT_S 180
@@ -29,6 +29,7 @@
 #define AW_LVL_KEY "nrpvp_awlvl"
 #define AW_FADE_MS 5000  // a round's end: our fade to black this long after YOU DIED / RIVAL FELLED (teams6: the death is seen first)
 #define AW_EMPTY_WEAPON 110000  // the game's empty weapon slot (0x1401f46f0)
+#define AW_WEAPON_TIER 2        // owner (teams7): every hand weapon purple, raised or lowered (0 grey, 1 blue, 2 purple, 3 gold)
 enum { AWD_WAIT, AWD_COUNT, AWD_FIGHT, AWD_ROUND_OVER, AWD_RESULT, AWD_OVER };
 static int g_awd, g_awd_cd, g_awd_lost, g_awd_won, g_awd_final, g_awd_after, g_awd_after2, g_awd_fell, g_awd_wlvl, g_awd_wlvl_done;
 static DWORD g_awd_at, g_awd_seen, g_awd_gone, g_awd_wait0, g_awd_wait_ms, g_awd_next, g_awd_round_next;
@@ -138,8 +139,9 @@ static int aw_entry_idle(char *ctrl) {
 // ChrAsm (player data +0x270): 0x1403818c0(asm, i) the weapon id of hand slot i (0..5, the ids at +0x9c, the slot through
 // 0x140381220 as 0x140381890 reads the handles). An id is the EquipParamWeapon row (a multiple of 100) + the level:
 // 0x140ea7fc0(ref, id) puts the row at ref+8 and the ReinforceParamWeapon row (reinforceTypeId +0xda + level) at
-// ref+0x20 (0x140ea9a60). The weapon's level as the game shows it: rarity (row +0x240) + level (0x1406a4c00); the
-// reinforce rows go to rarity + level 3 (legendary).
+// ref+0x20 (0x140ea9a60). The weapon's level as the game shows it: rarity (row +0x240) + level (0x1406a4c00, the
+// colour: 0 grey [Common], 1 blue [Uncommon], 2 purple [Rare], 3 gold [Legendary], as the rows' names); the reinforce
+// rows go to rarity + level 3 (legendary).
 static int aw_weapon_valid(unsigned id) { return (int)id > 0 && id != AW_EMPTY_WEAPON; }
 static unsigned aw_weapon_id(char *pd, int i) { return ((unsigned (*)(char *, int))(g_base + 0x3818c0))(pd + 0x270, i); }
 static char *aw_weapon_row(unsigned id, int *reinforced) {
@@ -165,29 +167,33 @@ static int aw_weapon_top(char *pd, char *line, size_t cap) {  // the highest sho
     }
     return top;
 }
-// Raise each hand weapon to the shown level target (never lower), as the smithing table's commit does: 0x1408093b0 ->
-// 0x1401f3500(EquipGameData pd+0x1d8, inventory index, new id) swaps the item's id and equips it again, then
-// 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
-static void aw_weapons_raise(char *pd, int target) {
+// Each hand weapon to the shown level AW_WEAPON_TIER (raised or lowered), as the smithing table's commit does:
+// 0x1408093b0 -> 0x1401f3500(EquipGameData pd+0x1d8, inventory index, new id) swaps the item's id and equips it again,
+// then 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
+// A level without a reinforce row: the nearest one towards the tier. A rarity above the tier (gold base, level 0
+// already) cannot go lower: kept, logged.
+static void aw_weapons_tier(char *pd) {
     int changed = 0;
     for (int i = 0; i < 6; i++) {
         unsigned id = aw_weapon_id(pd, i);
         char *row = aw_weapon_valid(id) ? aw_weapon_row(id, NULL) : NULL;
         if (!row) continue;
-        int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = target - rarity, ok = 0;
-        if (want > 3 - rarity) want = 3 - rarity;
-        for (; want > lv; want--)
-            if (aw_weapon_row(id - lv + want, &ok), ok) break;  // a level with a reinforce row only
-        if (want <= lv) continue;
+        int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = AW_WEAPON_TIER - rarity, ok = 0;
+        if (want < 0) {
+            logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
+            continue;
+        }
+        while (want != lv && (aw_weapon_row(id - lv + want, &ok), !ok)) want += want > lv ? -1 : 1;  // a level with a reinforce row only
+        if (want == lv) continue;
         int idx = ((int (*)(char *, int))(g_base + 0x1f2130))(pd + 0x1d8, i);
         if (idx < 0) {
-            logf("arena-world duel: weapon slot %d (%u): no inventory index, level not raised", i, id);
+            logf("arena-world: weapon slot %d (%u): no inventory index, level not changed", i, id);
             continue;
         }
         ((void (*)(char *, int, unsigned))(g_base + 0x1f3500))(pd + 0x1d8, idx, id - lv + want);
         changed = 1;
-        logf("arena-world duel: weapon slot %d: %u (rarity %d + level %d) -> %u (shown level %d), now %u", i, id, rarity, lv, id - lv + want,
-             rarity + want, aw_weapon_id(pd, i));
+        logf("arena-world: weapon slot %d: %u (rarity %d + level %d) -> %u (shown level %d), now %u", i, id, rarity, lv, id - lv + want, rarity + want,
+             aw_weapon_id(pd, i));
     }
     char *me = local_player();
     if (changed && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
@@ -317,7 +323,7 @@ static void aw_duel_begin(char *me) {
     logf("arena-world duel: begins (role %s): own weapons (id:shown level)%s, highest %d (published at the ready)", g_aw_role == 2 ? "joiner" : "host", line, g_awd_wlvl);
     aw_round_start(me, 1);
 }
-static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect, the weapon levels
+static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, the joiner's team effect
     DWORD now = GetTickCount();
     if ((int)(now - g_awd_next) < 0) return;
     g_awd_next = now + 500;
@@ -328,12 +334,12 @@ static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, t
         logf("arena-world duel: team effect %d was off: put on again", TEAM_TEST_SPEFFECT);
     }
     if (!g_awd_wlvl_done) {
-        int theirs = arena_get(AW_LVL_KEY, -100), target = theirs > g_awd_wlvl ? theirs : g_awd_wlvl;
         char *pd = aw_pd();
-        if (theirs == -100 || !pd) return;
+        if (!pd) return;
         g_awd_wlvl_done = 1;
-        logf("arena-world duel: weapon levels: ours %d, the opponent's %d: both to %d", g_awd_wlvl, theirs, target);
-        if (target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, not only when our top is lower (never lowers)
+        logf("arena-world duel: weapon levels: ours up to %d, the opponent's up to %d: every hand weapon to %d (purple)", g_awd_wlvl, arena_get(AW_LVL_KEY, -100),
+             AW_WEAPON_TIER);
+        aw_weapons_tier(pd);
     }
 }
 static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round when fighting, else just back on the spot
