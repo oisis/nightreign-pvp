@@ -1206,6 +1206,13 @@ static void generate_hook(unsigned long long a1, unsigned long long a2, unsigned
     if (gm) {
         unsigned pat = *(unsigned *)(gm + 0xb48);
         logf("generate: drew pattern %u (group %u, slot %u): %s", pat, pat / 40, pat % 40, pat < 320 ? map_name(pattern_pair(pat)) : "not one of our maps");
+        // The Arena (owner, teams6): always the base map. A pair's slot 40g+20+5p+i becomes the base map's 40g+i+5p (same
+        // group; the base map's patterns are 40g+0..19). The forced result is what the old runs 30..36 did for every
+        // expedition (items left unpickable then); the Arena has no items to pick. The joiner takes the host's result.
+        if (g_arena_world && g_join != 4 && pattern_pair(pat) >= 0) {
+            *(unsigned *)(gm + 0xb48) = pat - 20;
+            logf("generate: the Arena: pattern %u -> %u (the base map)", pat, pat - 20);
+        }
     }
     logf("generate (%s): done; start block after %08x", g_generate_where, gm ? *(unsigned *)(gm + 0xa74) : 0);
     if (gm) diff_log("game manager +0xa00..+0xe00", gm_before, (unsigned *)(gm + 0xa00), 0x100, 0xa00);
