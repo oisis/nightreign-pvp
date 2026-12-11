@@ -26,7 +26,7 @@
 #ifndef MOD_VERSION
 #define MOD_VERSION "dev"
 #endif
-static int g_cap_remote = 2;  // remote player slots in effect (4 once the capacity patch is in, capacity.h)
+static int g_cap_remote = 2;  // remote player slots in effect (5 once the capacity patch is in, capacity.h)
 #define GAME_TIMESTAMP 0x69e0dc2a  // nightreign.exe 1.3.3, Steam build 22818764
 
 // Session manager (same first fields as Elden Ring's CSSessionManager).
@@ -53,6 +53,8 @@ static int g_cap_remote = 2;  // remote player slots in effect (4 once the capac
 #define INVASION_ROW              101       // our row in NightBossMenuParam
 #define SUMMON_ROW                102       // "Play as a summon": the party guest path only, never hosting (summon_request)
 #define ARENA_ROW                 103       // "Arena": the 1v1 island duel (arena_world.h, arena_duel.h)
+#define TEAM_ROW                  104       // "Team Arena (2v2)": between two forts (arena_team.h)
+#define TEAM3_ROW                 105       // "Team Arena (3v3)"
 #define ARENA_BLOCK               0x3c2a2780u  // arena-world (test): m60_42_39_80, the plate and seal at the island's north-west corner (arena_world.h)
 
 static char log_path[MAX_PATH];
@@ -596,12 +598,14 @@ static void **session_impl(char *sm) {
 // Team play: the game has 2 remote player-data slots (0x1401fe4c0 returns 2; 0x1401fe530, 0x1401fe150 stop at 2),
 // so a session holds 3 players. Line-ups within that: solo host + 1 invader, squad of 2 + 1 invader; a squad of 3
 // takes no invader (3:1, 2:2, 3:2 need more slots).
-// With the capacity patch (4 remote slots, 5 players): solo host 1 invader, squad of 2 or 3 up to 2; squad <= 3.
-#define SESSION_PLAYERS_MAX ((unsigned)g_cap_remote + 1)
+// With the capacity patch (5 remote slots since 0.5.1-teams1): solo host 1 invader, squad of 2 or 3 up to 2; squad <= 3;
+// 5 players at the most, as with 4 slots; 6 only in a 3v3 Team Arena (session_players_max).
+static unsigned session_players_max(void);
+#define SESSION_PLAYERS_MAX session_players_max()
 static int g_df_used;  // day_flow.h: this day's challenge was taken
 static unsigned invaders_allowed(unsigned squad) {
     static const unsigned table3[] = {0, 1, 1, 0}, table5[] = {0, 1, 2, 2};
-    const unsigned *t = g_cap_remote == 4 ? table5 : table3;
+    const unsigned *t = g_cap_remote >= 4 ? table5 : table3;
     return squad < 4 ? t[squad] : 0;
 }
 
@@ -733,6 +737,23 @@ static int g_arena_world;
 static int g_aw_role;   // 0 none, 1 island host, 2 joiner in the host's island
 static int g_aw_entry;  // 1 the Arena start request seen (arena-world), 2 the island host search runs
 #define AW_PROTO "arena-world"
+// The Team Arena (arena_team.h; 0.5.1-teams1): the same island start and search, 2v2 or 3v3 on the tile m60_42_39_60.
+// The entry under the cursor at the start request decides (row 104 2v2, 105 3v3); kept until the next Arena request.
+static int g_at;  // 0 the 1v1 Arena, else the Team Arena's team size (2 or 3)
+#define AW_ROLE_PROTO (g_at == 3 ? "arena-team3" : g_at ? "arena-team2" : AW_PROTO)
+#define AT_JOINERS ((unsigned)(2 * g_at - 1))  // the Team Arena host's joiners
+static unsigned session_players_max(void) {  // one per remote slot plus the local player; 5 at the most but in a 3v3
+    unsigned n = (unsigned)g_cap_remote + 1;
+    return n > 5 && !(g_at == 3 && g_arena_world) ? 5 : n;
+}
+#define AT_KILL_Y (-5.0f)  // the Team Arena's off-island height, tile-local: below the sea (y 0), nothing to stand on
+static int at_open(void);              // arena_team.h: the Team Arena host still takes joiners
+static int at_frame(char *me);         // arena_team.h: every frame on the island once placed
+static int at_fell(char *me);          // arena_team.h: off the island in the match
+static void at_left(void);             // arena_team.h: the island is left
+static void at_spot(float out[3]);     // arena_team.h: the own spot
+static void at_grid_log(void);         // arena_team.h: the collision over the layout, once placed
+static void at_relation(int on);       // arena_team.h: 16 -> 16 Friend while it runs
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id);  // arena_duel.h
 static void aw_cancel(const char *why, int shown);                  // arena_duel.h
 static void aw_enter_reset_hook(void);                              // arena_duel.h
@@ -2955,7 +2976,7 @@ static unsigned *variant_hook(unsigned *out, unsigned *id, unsigned long long mo
     ((unsigned *(*)(unsigned *, unsigned *, unsigned long long))(g_base + 0x6ab7a0))(out, id, mode);
     if (g_arena_world && !(mode & 0xff) && id && *id >> 24 == 60) {  // arena-world: the launcher's arena files (evergaol tile stripped, the rest empty)
         unsigned m = *id, x = m >> 16 & 0xff, z = m >> 8 & 0xff, lod = m & 0xf, top = m & 0xffffff00u;
-        if (lod == 0 && x >= 42 && x <= 45 && z >= 36 && z <= 39) *out = top | 0x80;
+        if (lod == 0 && x >= 42 && x <= 45 && z >= 36 && z <= 39) *out = top | (g_at && x == 42 && z == 39 ? 0x60 : 0x80);  // the Team Arena's tile: _60
         if (lod == 1 && x >= 21 && x <= 22 && z >= 18 && z <= 19) *out = top | 0x81;
         if (lod == 2 && x >= 10 && x <= 11 && z == 9) *out = top | 0x62;
         return out;
@@ -3634,7 +3655,13 @@ static void watch_session(void) {
     if (!sm) return;
     // The game allows three players per session (set once, in the manager's constructor). With the capacity patch
     // ours hold a squad of up to three plus up to two invaders: one player per remote slot plus the local one.
-    if (*(unsigned *)(sm + SM_PLAYER_LIMIT) == 3 && SESSION_PLAYERS != 3) {
+    // (0.5.1-teams1: 5 slots; the limit is 5 but in a 3v3 Team Arena, 6: set while no session is up, the session's
+    // create copies it, 0x140df4830)
+    unsigned limit = *(unsigned *)(sm + SM_PLAYER_LIMIT);
+    if (g_cap_remote >= 4 && limit != SESSION_PLAYERS && (limit == 3 || *(unsigned *)(sm + SM_LOBBY_STATE) == 0)) {
+        *(unsigned *)(sm + SM_PLAYER_LIMIT) = SESSION_PLAYERS;
+        logf("session: player limit %u -> %u", limit, SESSION_PLAYERS);
+    } else if (g_cap_remote < 4 && limit == 3 && SESSION_PLAYERS != 3) {
         *(unsigned *)(sm + SM_PLAYER_LIMIT) = SESSION_PLAYERS;
         logf("session: player limit raised from 3 to %u", SESSION_PLAYERS);
     }
@@ -3739,8 +3766,8 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
     preselect_invasion(grid);
     // Our entries: Invasion (101), then Play as a summon (102). The second builder (_CreateBossList_Debug, 0x9e9b60)
     // may already list them; a missing one is appended.
-    static const int OURS[3] = {INVASION_ROW, SUMMON_ROW, ARENA_ROW};
-    for (int k = 0; k < 3; k++) {
+    static const int OURS[5] = {INVASION_ROW, SUMMON_ROW, ARENA_ROW, TEAM_ROW, TEAM3_ROW};
+    for (int k = 0; k < 5; k++) {
         char *b0 = *(char **)(list + 0x10), *e0 = *(char **)(list + 0x18);
         int has = 0;
         for (char *it = b0; b0 && it + 0x28 <= e0; it += 0x28) has |= *(int *)(it + 0x10) == OURS[k];
@@ -3752,13 +3779,13 @@ static void show_boss_list_hook(void *grid, char *list, void *a3, void *a4) {
         ((void *(*)(void *, int, unsigned char, unsigned char))(g_base + RVA_BOSS_ITEM_CTOR))(item, OURS[k], 0, 0);
         ((void (*)(void *, void *))(g_base + RVA_BOSS_ITEM_PUSH))(list, item);
         ((void (*)(void *))(g_base + RVA_BOSS_ITEM_DTOR))(item);
-        logf("target list: row %d (%s) added", OURS[k], k == 2 ? "Arena" : k ? "Play as a summon" : "Invasion");
+        logf("target list: row %d (%s) added", OURS[k], k == 4 ? "Team Arena 3v3" : k == 3 ? "Team Arena 2v2" : k == 2 ? "Arena" : k ? "Play as a summon" : "Invasion");
     }
     char *begin = *(char **)(list + 0x10), *end = *(char **)(list + 0x18);
     unsigned count = begin && end >= begin ? (unsigned)((end - begin) / 0x28) : 0;
     // Our entries go first (user's choice), Invasion then Play as a summon: each is rotated to the front, the
     // summon first. Items are plain data (vtable, id, flags, param row), safe to move as bytes.
-    for (int k = 2; k >= 0; k--)
+    for (int k = 4; k >= 0; k--)
         for (unsigned i = 1; i < count; i++)
             if (*(int *)(begin + i * 0x28 + 0x10) == OURS[k]) {
                 char ours[0x28];
@@ -4875,7 +4902,7 @@ static void lobby_mark(void) {
         log_pending_state("host");
         lobby_set(LOBBY_MARK_KEY, "1");
         lobby_set(LOBBY_OVER_KEY, "0");
-        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? hub_proto() : g_aw_role == 1 ? AW_PROTO : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
+        lobby_set(LOBBY_PROTO_KEY, g_pair_unbuilt ? "unbuilt" : g_hub_hosting ? hub_proto() : g_aw_role == 1 ? AW_ROLE_PROTO : LOBBY_PROTO);  // unfinished launcher build: nobody pairs up
         lobby_set(LOBBY_GAME_KEY, LOBBY_GAME);
         lobby_set(LOBBY_VER_KEY, MOD_VERSION);
         {  // the expedition's start block: what a solo start put in the pending block (SingleStart ->
@@ -4946,6 +4973,7 @@ static void lobby_mark(void) {
     if (key == g_marked_squad) return;
     g_marked_squad = key;
     unsigned squad = solo_invaders_host() ? 1 : g_squad + allies, allowed = invaders_allowed(squad);  // Solo + invaders: 1v1
+    if (g_at && g_aw_role == 1) allowed = at_open() ? AT_JOINERS : 0;  // the Team Arena: 3 / 5 joiners, none once the match runs
     unsigned room = SESSION_PLAYERS_MAX > squad + others ? SESSION_PLAYERS_MAX - squad - others : 0;  // places left in the session
     unsigned free_slots = allowed > others ? allowed - others : 0, ally_free = SQUAD_MAX > squad && !solo_invaders_host() ? SQUAD_MAX - squad : 0;
     if (free_slots > room) free_slots = room;
@@ -5087,7 +5115,7 @@ static int lobby_search_frame(const char *who) {
         const char *afree = g_steam.get_data(g_steam.mm, id, LOBBY_ALLY_FREE_KEY);
         int own = id == g_lobby && g_lobby, slots = g_as_ally ? (afree ? atoi(afree) : 0) : free ? atoi(free) : 0;
         const char *ver = g_steam.get_data(g_steam.mm, id, LOBBY_VER_KEY);
-        int same = proto && !strcmp(proto, g_aw_role ? AW_PROTO : hub_join_mode() || g_arena_role ? hub_proto() : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
+        int same = proto && !strcmp(proto, g_aw_role ? AW_ROLE_PROTO : hub_join_mode() || g_arena_role ? hub_proto() : LOBBY_PROTO) && ver && !strcmp(ver, MOD_VERSION);
         version_seen(ver, g_party != 0);
         same = same && !g_pair_unbuilt;  // an unfinished launcher build joins nobody
         int fits = same && !own && slots > 0 && game && !strcmp(game, LOBBY_GAME);
@@ -6452,6 +6480,10 @@ static void enter_watch(char *sm) {
         g_enter_effect = -1;  // hub-join without hub-duel: no hostility, so no team effect (and no death by its loss)
         team_log("hub test (joiner): no team effect (hub-duel off)");
     }
+    if (g_at && g_arena_world && g_enter_world && chr && !g_enter_effect) {
+        g_enter_effect = -1;  // the Team Arena: team B's effect is put on once the teams are drawn, the host's partner gets none (arena_team.h)
+        team_log("team arena: no team effect at the arrival");
+    }
     if (g_enter_world && chr && !g_enter_effect) {
         team_log("enter test, before the team effect");
         ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(chr, TEAM_TEST_SPEFFECT, 0);
@@ -7126,6 +7158,7 @@ static void host_expedition(int step) {
 #include "voice.h"
 #include "hub_arena.h"
 #include "arena_duel.h"
+#include "arena_team.h"
 // Counts for the overlay (counts only: no names, no ids): our lobbies of our version, by the phase the host publishes.
 // In the hub (the local player's map block 0x0a......, m10 the Roundtable Hold) at most every 30 s through its own
 // list request while no search is running; a running search's result is counted instead (counts_from_list).
@@ -7854,14 +7887,15 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     // fall back on the chosen rows, where the game itself looks at the last one for its special row.
     int row = cursor_row(g_dialog);
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
-    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, ours = invasion || summon || arena;
+    int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, team = row == TEAM_ROW ? 2 : row == TEAM3_ROW ? 3 : 0, arena = row == ARENA_ROW || team,
+        ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
     g_arena_world = arena;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
     if (choice == 1 || g_arena_world) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;
     g_invasion_pending = invasion;
-    if (g_arena_world) aw_entry_request();  // arena-world: a search for an island host first (arena_duel.h)
+    if (g_arena_world) aw_entry_request(team);  // arena-world: a search for an island host first (arena_duel.h)
     else if (g_aw_entry || g_aw_role) aw_cancel("another target chosen", 0);
     g_summon_stop = 0;
     g_request_tick = GetTickCount();
@@ -7898,7 +7932,7 @@ static unsigned char online_check_hook(char *request) {
     unsigned *begin = *(unsigned **)(request + REQ_ROWS_BEGIN), *end = *(unsigned **)(request + REQ_ROWS_BEGIN + 8);
     size_t count = begin && end >= begin ? (size_t)(end - begin) : 0;
     for (size_t i = 0; i < count && i < 64; i++)
-        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW || begin[i] == ARENA_ROW) return 1;
+        if (begin[i] == INVASION_ROW || begin[i] == SUMMON_ROW || begin[i] == ARENA_ROW || begin[i] == TEAM_ROW || begin[i] == TEAM3_ROW) return 1;
     if (request[REQ_PLAYERS_CHOICE] <= 1) return 1;  // Team / Solo + invaders: our own session over Steam, never the server
     return ((unsigned char (*)(void))(g_base + RVA_IS_ONLINE))();
 }
@@ -7963,7 +7997,7 @@ static void *button_text_hook(void *out, int id, char *dialog) {
     int row = cursor_row(dialog);
     if (row == INVASION_ROW) id = g_searching ? TEXT_CANCEL_INVASION : TEXT_BEGIN_INVASION;
     else if (row == SUMMON_ROW) id = g_party && g_summon_only ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;
-    else if (row == ARENA_ROW) id = g_arena ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;  // "Cancel search" / "Begin search"
+    else if (row == ARENA_ROW || row == TEAM_ROW || row == TEAM3_ROW) id = g_arena ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;  // "Cancel search" / "Begin search"
     return ((void *(*)(void *, int))(g_base + RVA_MENU_TEXT_CTOR))(out, id);
 }
 static void hook_button_text(void) {

@@ -50,11 +50,13 @@ static void aw_cancel(const char *why, int shown) {
     clear_notices();
     if (shown) notice(11);
 }
-static void aw_entry_request(void) {  // fill_context_hook: the Arena entry
+static void aw_entry_request(int team) {  // fill_context_hook: the Arena entry, or the Team Arena's (arena_team.h)
     int again = g_aw_entry == 2 && g_searching;
     g_aw_entry = again ? 3 : 1;
-    logf("arena-world: the Arena entry: %s", again ? "chosen again while the search runs: it is called off"
-                                                   : "an island host is searched for first (proto " AW_PROTO "); none: this player starts the island and hosts");
+    if (!again) g_at = team;
+    logf("arena-world: the %s entry: %s%s%s", g_at ? "Team Arena" : "Arena", again ? "chosen again while the search runs: it is called off"
+                                                   : "an island host is searched for first (proto ", again ? "" : AW_ROLE_PROTO,
+         again ? "" : "); none: this player starts the island and hosts");
 }
 static void aw_entry_start(void) {  // the start set back to None (or the machine stayed idle): the search begins
     if (g_aw_entry == 3) return aw_cancel("the Arena chosen again", 1);
@@ -69,7 +71,7 @@ static void aw_entry_start(void) {  // the start set back to None (or the machin
     g_aw_from = g_list_count;
     clear_notices();
     notice(10);
-    logf("arena-world: searching for an island host (lobby proto %s, version %s; network %s)", AW_PROTO, MOD_VERSION, g_network_on ? "up" : "NOT up");
+    logf("arena-world: searching for an island host (lobby proto %s, version %s; network %s)", AW_ROLE_PROTO, MOD_VERSION, g_network_on ? "up" : "NOT up");
 }
 // The idle step while the search runs (hub). 1 = the step was changed (the game's step is not run this frame).
 static int aw_entry_idle(char *ctrl) {
@@ -88,7 +90,7 @@ static int aw_entry_idle(char *ctrl) {
     ((void (*)(void *, unsigned char))(*(void ***)ctx)[0x48 / 8])(ctx, 1);  // the solo path, as the party host's start
     clear_notices();
     logf("arena-world: no island host waiting: this player starts the island (SingleStart, context mode %u) and hosts the duel (lobby proto %s)",
-         (unsigned char)ctx[0x9d], AW_PROTO);
+         (unsigned char)ctx[0x9d], AW_ROLE_PROTO);
     ((void (*)(void *, int))(*(void ***)ctrl)[QM_CTRL_VT_SET_STEP])(ctrl, 12);
     return 1;
 }
@@ -304,18 +306,24 @@ static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round w
     aw_put(me, s, "back on the own spot (off the island in a duel)");
     return 1;
 }
-static int aw_duel_frame(char *me) {
-    DWORD now = GetTickCount();
-    char *o = arena_other();
-    int alive = df_hp(me) > 0;
+static void aw_shows(DWORD now) {  // the fade back and the result banners when due (the duel's and the Team Arena's)
     if (g_awd_back_at && (int)(now - g_awd_back_at) >= 0) g_awd_back_at = 0, arena_fade(0.0f, 0.5f, 0, "back");
     if (g_awd_show_at && (int)(now - g_awd_show_at) >= 0) {
         g_awd_show_at = 0;
         if (g_awd_after2) arena_banner(g_awd_after2, "VICTORY / DEFEAT");
-        arena_banner(g_awd_after, g_awd_final ? "the duel's result" : "the round's result");
+        if (g_awd_after) arena_banner(g_awd_after, g_awd_final ? "the duel's result" : "the round's result");
     }
-    if (g_awd_reshow_at && (int)(now - g_awd_reshow_at) >= 0)
-        g_awd_reshow_at = 0, arena_banner(g_awd_after2, "VICTORY / DEFEAT again"), arena_banner(g_awd_after, "the duel's result again");
+    if (g_awd_reshow_at && (int)(now - g_awd_reshow_at) >= 0) {
+        g_awd_reshow_at = 0;
+        if (g_awd_after2) arena_banner(g_awd_after2, "VICTORY / DEFEAT again");
+        if (g_awd_after) arena_banner(g_awd_after, "the duel's result again");
+    }
+}
+static int aw_duel_frame(char *me) {
+    DWORD now = GetTickCount();
+    char *o = arena_other();
+    int alive = df_hp(me) > 0;
+    aw_shows(now);
     if (g_awd >= AWD_COUNT && g_awd <= AWD_RESULT) {
         if (o || g_awd == AWD_RESULT) g_awd_gone = 0;  // decided: each machine goes home on its own clock
         else if (!g_awd_gone) g_awd_gone = now | 1;
@@ -414,6 +422,7 @@ static int aw_duel_frame(char *me) {
     return 0;
 }
 static void aw_duel_left(void) {  // the island expedition is over for this machine (arena_world_frame)
+    if (g_at) at_left();
     if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
     g_aw_hub_restore = g_aw_hub_kept;
     if (g_aw_role != 2) g_level_set = 0;  // the host's own level: the next start's loadout reset sets it anew (a joiner's: join_over)

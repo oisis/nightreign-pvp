@@ -1,58 +1,61 @@
-// Session capacity (team play stage 4): 4 remote player slots instead of the game's 2, so 5 players in a session
-// (squad up to 3 + up to 2 invaders). Byte patches in DllMain, before the game constructs GameDataMan
+// Session capacity (team play stage 4; 5 slots since 0.5.1-teams1 for the Team Arena's 3v3): 5 remote player slots
+// instead of the game's 2, so 6 players in a session. Normal expeditions and the 1v1 Arena keep their limits (squad up
+// to 3 + up to 2 invaders, 5 players: SESSION_PLAYERS_MAX, invaders_allowed); only a 3v3 Team Arena session takes 6.
+// The patch itself has to be global: GameDataMan is built once, at the game's start, before any mode is chosen. Byte patches in DllMain, before the game constructs GameDataMan
 // (0x1401fd5d0, its game-start init) and WorldChrMan (per expedition), all-or-nothing: every site's original bytes
 // are compared first; any mismatch -> nothing written, the game stays at 2 remote slots (logged once).
 // What and why (analysis/13-team-play-etapy.md, "Etap 4"):
 //  - GameDataMan ctor 0x1401fa740: remote slot array (0x10 header + n·0x8a0), its header count and init loop; slot
-//    state (+0x18) and the second per-slot byte array (+0x20), 2 -> 4 bytes each with their loops.
+//    state (+0x18) 2 -> 5 bytes and the second per-slot byte array (+0x20) 2 -> 8 bytes (zeroed by one qword write),
+//    with their loops.
 //  - every slot bound (< 2 / <= 1) in the slot helpers, the id sync and the session loop 0x140df2cfb;
 //  - the per-slot bytes inside GameDataMan at +0x10a+i moved to +0x458+i (object 0x458 -> 0x460, zeroed by our
 //    allocation wrapper; the ctor zeroes +0x10a as before, now unused);
-//  - WorldChrMan character sets: players 0x1404ae430 3 -> 5 entries, per-player set 0x1404ae340 ((id+2)·10+k)
-//    60 -> 80 entries (player ids are reused, lowest free first: <= 5 with 5 players);
+//  - WorldChrMan character sets: players 0x1404ae430 3 -> 6 entries, per-player set 0x1404ae340 ((id+2)·10+k)
+//    60 -> 90 entries (player ids are reused, lowest free first: <= 6 with 6 players);
 //  - slot allocation (only call: 0x140df5f0e in member add 0x140df5ae0) through slot_alloc: the host's side (lobby
-//    owner, allies) 0/1 first, invaders 2/3 first (lobby member data role at that moment; no role yet = invader), slot-test reverses each group;
-//  - the id sync 0x1401fc260 offline branch clears slots 0 and 1 itself; our wrapper clears 2 and 3 too.
+//    owner, allies) 0/1 first, invaders 2/3/4 first (lobby member data role at that moment; no role yet = invader), slot-test reverses each group;
+//  - the id sync 0x1401fc260 offline branch clears slots 0 and 1 itself; our wrapper clears 2 to 4 too.
 //  - the party list (3 entries, kept) gets only the local player's side: the remote add 0x140c44760 through party_add.
 // Not changed (display limits accepted by the owner): named messages 0x140bd8b80 and result data 0x140211350 keep
 // local + slots 0/1.
 typedef struct { unsigned rva; unsigned char n; const char *orig, *repl; } cap_site;
 static const cap_site CAP_SITES[] = {
     {0x1fd5e5, 5, "\xb9\x58\x04\x00\x00", "\xb9\x60\x04\x00\x00"},                        // GameDataMan size 0x458 -> 0x460
-    {0x1faaba, 5, "\xba\x50\x11\x00\x00", "\xba\x90\x22\x00\x00"},                        // slot array 0x10 + 4·0x8a0
-    {0x1faacb, 5, "\xb8\x02\x00\x00\x00", "\xb8\x04\x00\x00\x00"},                        // init loop count
-    {0x1faafa, 8, "\x49\xc7\x47\xf8\x02\x00\x00\x00", "\x49\xc7\x47\xf8\x04\x00\x00\x00"}, // array header count
-    {0x1fab14, 9, "\xba\x02\x00\x00\x00\x44\x8d\x42\xff", "\xba\x04\x00\x00\x00\x6a\x01\x41\x58"},  // +0x18: 4 B, align 1
-    {0x1fab2d, 4, "\x45\x8d\x7d\x02", "\x45\x8d\x7d\x04"},                                // +0x18 init loop
-    {0x1fab60, 11, "\xbf\x02\x00\x00\x00\x45\x8d\x47\x01\x8b\xd7",                        // +0x20: 4 B (edi stays 2)
-     "\x6a\x02\x5f\x6a\x04\x5a\x45\x8d\x47\x01\x90"},
-    {0x1fab72, 3, "\x44\x88\x28", "\x44\x89\x28"},                                        // +0x20 zeroed as a dword
-    {0x1fb7e3, 5, "\x41\x8d\x74\x24\x02", "\x41\x8d\x74\x24\x04"},                        // per-slot loop
-    {0x1fb2cf, 3, "\x83\xff\x02", "\x83\xff\x04"},                                        // per-slot loop
-    {0x1fe4c0, 5, "\xb8\x02\x00\x00\x00", "\xb8\x04\x00\x00\x00"},                        // remote slot count
-    {0x1fe530, 3, "\x83\xf9\x01", "\x83\xf9\x03"},                                        // slot getter
-    {0x1fe560, 3, "\x83\xf8\x01", "\x83\xf8\x03"}, {0x1fe57d, 3, "\x83\xf8\x02", "\x83\xf8\x04"},  // slot by id
-    {0x1fe16b, 4, "\x48\x83\xf9\x02", "\x48\x83\xf9\x04"},                                // free slot search
-    {0x1fe19b, 4, "\x48\x83\xf9\x02", "\x48\x83\xf9\x04"},                                // free +0x20 search
-    {0x1fdd84, 3, "\x83\xf9\x01", "\x83\xf9\x03"},                                        // slot clear
+    {0x1faaba, 5, "\xba\x50\x11\x00\x00", "\xba\x30\x2b\x00\x00"},                        // slot array 0x10 + 5·0x8a0
+    {0x1faacb, 5, "\xb8\x02\x00\x00\x00", "\xb8\x05\x00\x00\x00"},                        // init loop count
+    {0x1faafa, 8, "\x49\xc7\x47\xf8\x02\x00\x00\x00", "\x49\xc7\x47\xf8\x05\x00\x00\x00"}, // array header count
+    {0x1fab14, 9, "\xba\x02\x00\x00\x00\x44\x8d\x42\xff", "\xba\x05\x00\x00\x00\x6a\x01\x41\x58"},  // +0x18: 5 B, align 1
+    {0x1fab2d, 4, "\x45\x8d\x7d\x02", "\x45\x8d\x7d\x05"},                                // +0x18 init loop
+    {0x1fab60, 11, "\xbf\x02\x00\x00\x00\x45\x8d\x47\x01\x8b\xd7",                        // +0x20: 8 B (edi stays 2)
+     "\x6a\x02\x5f\x6a\x08\x5a\x45\x8d\x47\x01\x90"},
+    {0x1fab72, 3, "\x44\x88\x28", "\x4c\x89\x28"},                                        // +0x20 zeroed as a qword
+    {0x1fb7e3, 5, "\x41\x8d\x74\x24\x02", "\x41\x8d\x74\x24\x05"},                        // per-slot loop
+    {0x1fb2cf, 3, "\x83\xff\x02", "\x83\xff\x05"},                                        // per-slot loop
+    {0x1fe4c0, 5, "\xb8\x02\x00\x00\x00", "\xb8\x05\x00\x00\x00"},                        // remote slot count
+    {0x1fe530, 3, "\x83\xf9\x01", "\x83\xf9\x04"},                                        // slot getter
+    {0x1fe560, 3, "\x83\xf8\x01", "\x83\xf8\x04"}, {0x1fe57d, 3, "\x83\xf8\x02", "\x83\xf8\x05"},  // slot by id
+    {0x1fe16b, 4, "\x48\x83\xf9\x02", "\x48\x83\xf9\x05"},                                // free slot search
+    {0x1fe19b, 4, "\x48\x83\xf9\x02", "\x48\x83\xf9\x05"},                                // free +0x20 search
+    {0x1fdd84, 3, "\x83\xf9\x01", "\x83\xf9\x04"},                                        // slot clear
     {0x1fdde7, 8, "\xc6\x84\x07\x0a\x01\x00\x00\x00", "\xc6\x84\x07\x58\x04\x00\x00\x00"},
-    {0x1fde00, 3, "\x83\xf9\x01", "\x83\xf9\x03"},
-    {0x1fe7d0, 3, "\x83\xfa\x01", "\x83\xfa\x03"}, {0x1fe7ec, 3, "\x83\xfa\x02", "\x83\xfa\x04"},
-    {0x1fe93c, 3, "\x83\xf8\x02", "\x83\xf8\x04"},
-    {0x1fecc0, 3, "\x83\xf8\x01", "\x83\xf8\x03"}, {0x1fecdc, 3, "\x83\xf8\x02", "\x83\xf8\x04"},
+    {0x1fde00, 3, "\x83\xf9\x01", "\x83\xf9\x04"},
+    {0x1fe7d0, 3, "\x83\xfa\x01", "\x83\xfa\x04"}, {0x1fe7ec, 3, "\x83\xfa\x02", "\x83\xfa\x05"},
+    {0x1fe93c, 3, "\x83\xf8\x02", "\x83\xf8\x05"},
+    {0x1fecc0, 3, "\x83\xf8\x01", "\x83\xf8\x04"}, {0x1fecdc, 3, "\x83\xf8\x02", "\x83\xf8\x05"},
     {0x1fece9, 9, "\x43\x0f\xb6\x84\x08\x0a\x01\x00\x00", "\x43\x0f\xb6\x84\x08\x58\x04\x00\x00"},
-    {0x200a60, 3, "\x83\xf8\x01", "\x83\xf8\x03"}, {0x200a7c, 3, "\x83\xf8\x02", "\x83\xf8\x04"},
+    {0x200a60, 3, "\x83\xf8\x01", "\x83\xf8\x04"}, {0x200a7c, 3, "\x83\xf8\x02", "\x83\xf8\x05"},
     {0x200a89, 9, "\x43\xc6\x84\x08\x0a\x01\x00\x00\x01", "\x43\xc6\x84\x08\x58\x04\x00\x00\x01"},
-    {0x200aa0, 3, "\x83\xf9\x01", "\x83\xf9\x03"},
+    {0x200aa0, 3, "\x83\xf9\x01", "\x83\xf9\x04"},
     {0x200abe, 8, "\xc6\x84\x02\x0a\x01\x00\x00\x00", "\xc6\x84\x02\x58\x04\x00\x00\x00"},
-    {0x200ad0, 3, "\x83\xf9\x01", "\x83\xf9\x03"},
-    {0x1fc3e1, 3, "\x83\xf8\x02", "\x83\xf8\x04"},                                        // id sync: slot < 4
-    {0xdf2cfb, 3, "\x83\xfb\x02", "\x83\xfb\x04"},                                        // session: clear all slots
-    {0x4ae4af, 9, "\xba\x30\x00\x00\x00\x44\x8d\x42\xd8", "\xba\x50\x00\x00\x00\x44\x8d\x42\xb8"},  // player set 5·16, align 8
-    {0x4ae4c4, 5, "\xbf\x03\x00\x00\x00", "\xbf\x05\x00\x00\x00"},
-    {0x4ae3c2, 5, "\xba\xc0\x03\x00\x00", "\xba\x00\x05\x00\x00"},                        // per-player set 80·16
-    {0x4ae3d9, 5, "\xbf\x3c\x00\x00\x00", "\xbf\x50\x00\x00\x00"},
-    {0x4ae3e3, 6, "\x41\xb8\xc0\x03\x00\x00", "\x41\xb8\x00\x05\x00\x00"},
+    {0x200ad0, 3, "\x83\xf9\x01", "\x83\xf9\x04"},
+    {0x1fc3e1, 3, "\x83\xf8\x02", "\x83\xf8\x05"},                                        // id sync: slot < 5
+    {0xdf2cfb, 3, "\x83\xfb\x02", "\x83\xfb\x05"},                                        // session: clear all slots
+    {0x4ae4af, 9, "\xba\x30\x00\x00\x00\x44\x8d\x42\xd8", "\xba\x60\x00\x00\x00\x44\x8d\x42\xa8"},  // player set 6·16, align 8
+    {0x4ae4c4, 5, "\xbf\x03\x00\x00\x00", "\xbf\x06\x00\x00\x00"},
+    {0x4ae3c2, 5, "\xba\xc0\x03\x00\x00", "\xba\xa0\x05\x00\x00"},                        // per-player set 90·16
+    {0x4ae3d9, 5, "\xbf\x3c\x00\x00\x00", "\xbf\x5a\x00\x00\x00"},
+    {0x4ae3e3, 6, "\x41\xb8\xc0\x03\x00\x00", "\x41\xb8\xa0\x05\x00\x00"},
 };
 #define CAP_SITE_COUNT (sizeof CAP_SITES / sizeof *CAP_SITES)
 
@@ -62,12 +65,12 @@ static void *cap_alloc_hook(unsigned long long size, unsigned long long align) {
     if (p) memset(p, 0, (size_t)size);
     return p;
 }
-// Id sync (0x1401fc260) wrapper: its offline branch sets slots 0 and 1 to -1; slots 2 and 3 the same here.
+// Id sync (0x1401fc260) wrapper: its offline branch sets slots 0 and 1 to -1; slots 2 to 4 the same here.
 static void cap_id_sync_hook(void) {
     ((void (*)(void))(g_base + 0x1fc260))();
     char *gdm = *(char **)(g_base + 0x3c078d0);
     if (gdm && !IsBadReadPtr(gdm + 0xd8, 1) && gdm[0xd8] != 2 && *(char **)(gdm + 0x10))
-        for (int i = 2; i < 4; i++) *(int *)(*(char **)(gdm + 0x10) + i * 0x8a0 + 8) = -1;
+        for (int i = 2; i < g_cap_remote; i++) *(int *)(*(char **)(gdm + 0x10) + i * 0x8a0 + 8) = -1;
 }
 // Slot allocation for a new session member (the steam id is the member add's [rsp+0x20], passed by our stub).
 static int slot_alloc(unsigned long long *steam_id) {
@@ -86,11 +89,11 @@ static int slot_alloc(unsigned long long *steam_id) {
     int no_role = !r || !*r;
     int ally = id && lobby && (member_ally(lobby, id) || id == owner || (g_party_host && no_role));
     int test = setting(S_SLOT_TEST) != 0;
-    static const int ORDER[2][2][4] = {{{0, 1, 2, 3}, {2, 3, 0, 1}}, {{1, 0, 3, 2}, {3, 2, 1, 0}}};  // [test][invader]
+    static const int ORDER[2][2][5] = {{{0, 1, 2, 3, 4}, {2, 3, 4, 0, 1}}, {{1, 0, 4, 3, 2}, {4, 3, 2, 1, 0}}};  // [test][invader]
     const int *o = ORDER[test][!ally];
     int slot = -1;
     for (int k = 0; k < g_cap_remote && slot < 0; k++) {
-        int s = g_cap_remote == 4 ? o[k] : k;
+        int s = g_cap_remote == 5 ? o[k] : k;
         if (s < g_cap_remote && !state[s]) slot = s;
     }
     // the session number is given right after this (0x140df5f4d), so the member is named by its tag here
@@ -179,6 +182,6 @@ static void capacity_install(void) {  // DllMain
     for (int i = 0; i < 3; i++) hook_call(SYNC_CALLS[i], 0x1fc260, (void *)cap_id_sync_hook, "capacity: id sync");
     patch_rel32((unsigned char *)g_base + 0xdf5f0e + 1, (unsigned char *)g_base + 0xdf5f0e + 5, stub);
     patch_rel32((unsigned char *)g_base + 0xc44760 + 1, (unsigned char *)g_base + 0xc44760 + 5, pstub);
-    g_cap_remote = 4;
+    g_cap_remote = 5;
     logf("capacity: %d remote player slots (patched %u sites); party list: the local player's side only", g_cap_remote, patched + 6);
 }

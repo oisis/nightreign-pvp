@@ -127,6 +127,14 @@ static const struct { u32 id; const char *english, *polish; } AW_TEXT[] = {
     {131210, "2", "2"},
     {131211, "1", "1"},
     {131212, "Your opponent has left the Arena", "Przeciwnik opu\xc5\x9b" "ci\xc5\x82 Aren\xc4\x99"},
+    // the team arena's menu entry (NightBossMenuParam TEAM_ROW; ids free in the game's CL_MenuText: 131150..131151 is its
+    // last group there)
+    {131213, "Team Arena (2v2)", "Arena dru\xc5\xbcynowa (2 na 2)"},
+    {131214, "Two against two between two forts, three rounds.\nEvery fighter at level 15.",
+             "Dw\xc3\xb3" "ch na dw\xc3\xb3" "ch mi\xc4\x99" "dzy dwoma fortami, trzy rundy.\nKa\xc5\xbc" "dy walcz\xc4\x85" "cy na poziomie 15."},
+    {131215, "Team Arena (3v3)", "Arena dru\xc5\xbcynowa (3 na 3)"},
+    {131216, "Three against three between two forts, three rounds.\nEvery fighter at level 15.",
+             "Trzech na trzech mi\xc4\x99" "dzy dwoma fortami, trzy rundy.\nKa\xc5\xbc" "dy walcz\xc4\x85" "cy na poziomie 15."},
 };
 #define AW_TEXT_COUNT (sizeof AW_TEXT / sizeof *AW_TEXT)
 #define AW_COUNT_ROWS 3  // the countdown: rows ARENA_TEXT_ROW + 10.. with texts 131209..
@@ -905,6 +913,10 @@ static const u8 REGULATION_KEY[32] = {
 static const int ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131160}, {131151, 131161}, {41812, 41813}, {300, 5}, {130, 0}};
 static const int SUMMON_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131175}, {131151, 131176}, {41812, 41815}, {300, 6}, {130, 0}};
 static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41813}, {300, 7}, {130, 0}};
+#define TEAM_ROW 104   // "Team Arena (2v2)": between two forts (the invasion row's icons, sorted after the Arena)
+#define TEAM3_ROW 105  // "Team Arena (3v3)"
+static const int TEAM_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131213}, {131151, 131214}, {41812, 41813}, {300, 8}, {130, 0}};
+static const int TEAM3_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131215}, {131151, 131216}, {41812, 41813}, {300, 9}, {130, 0}};
 #define FIRST_LARGE_ICON 41820  // row 0's largeBossIconId, to find the field
 #define LARGE_ICON 41814         // the invasion row's large icon; the summon row's is 41816
 
@@ -2433,7 +2445,7 @@ static int build_regulation(const char *game_dir) {
     if (memcmp(dcx, "DCX", 3) || memcmp(dcx + 0x28, "ZSTD", 4) || csize > enc.n - 16 - 0x4C)
         return free(enc.p), logf_("regulation.bin is not in the expected format"), 0;
     buf bundle = {xalloc((size_t)usize + (1 << 17)), usize};
-    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
+    buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, param3 = {0}, param4 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
     int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, cw_index = -1, aet_index = -1, ae_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
     buf variation = {0};
     u8 *team_row = NULL, *ally_row = NULL;
@@ -2441,7 +2453,9 @@ static int build_regulation(const char *game_dir) {
         logf_("regulation.bin could not be unpacked");
     } else if ((index = bnd4_find(bundle, TARGET_PARAM)) < 0 || !(param1 = param_add_row(bnd4_file(bundle, index), INVASION_ROW, ROW_CHANGES, LARGE_ICON)).p ||
                !(param2 = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p ||
-               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p) {
+               !(param3 = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p ||
+               !(param4 = param_add_row(param3, TEAM_ROW, TEAM_ROW_CHANGES, LARGE_ICON)).p ||
+               !(param = param_add_row(param4, TEAM3_ROW, TEAM3_ROW_CHANGES, LARGE_ICON)).p) {
         logf_("The game's Target list looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if ((sp_index = bnd4_find(bundle, SPEFFECT_PARAM)) < 0 ||
                !(speffect = param_insert_sorted(bnd4_file(bundle, sp_index), SPEFFECT_TEMPLATE, SPEFFECT_TEAM_ROW,
@@ -2522,7 +2536,7 @@ static int build_regulation(const char *game_dir) {
         ok = write_file(path, out.p, out.n);
         free(out.p);
     }
-    free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
+    free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param3.p); free(param4.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
     free(goods.p); free(shop.p); free(variation.p); free(cw.p); free(aet.p);
     for (int t = 0; t < 4; t++) free(maps[t].p);
     return ok;
@@ -3237,8 +3251,22 @@ static buf entry_unprefixed(buf e, u64 hdr) {
 }
 // Which of H's parts / events go into a tile file and where: the position turned by rot_y degrees about Y (x' = x cos +
 // z sin, z' = -x sin + z cos, as an attach point turns its small map: analysis 17 12.1), then moved by d; the part's own
-// Y rotation +rot_y. no_entity: the copies get entity id 0.
-typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y; } msb_pick;
+// Y rotation +rot_y. no_entity: the copies get entity id 0. unique: a copy whose name a tile part has already gets the next free
+// instance number of its model instead (the same small-map parts placed twice: the team arena's two forts share names).
+typedef struct { int (*part)(buf, const void *), (*event)(buf, const void *); const void *ctx; float d[3]; int no_entity; float rot_y; int unique; } msb_pick;
+static int msb_name_taken(buf *parts, int np, const char *name) {
+    char c[64];
+    for (int k = 0; k < np; k++) if (msb_name(parts[k], c, sizeof c), !strcmp(name, c)) return 1;
+    return 0;
+}
+static void msb_name_next(buf e) {  // the trailing digits of the entry's UTF-16 name + 1, in place (9999 wraps to 0000)
+    u64 no = rd64(e.p), n = 0;
+    while (no + 2 * n + 1 < e.n && (e.p[no + 2 * n] || e.p[no + 2 * n + 1])) n++;
+    for (u64 i = n; i > 0 && e.p[no + 2 * (i - 1)] >= '0' && e.p[no + 2 * (i - 1)] <= '9'; i--) {
+        if (e.p[no + 2 * (i - 1)] < '9') { e.p[no + 2 * (i - 1)]++; return; }
+        e.p[no + 2 * (i - 1)] = '0';
+    }
+}
 // Tile file dt + the parts and events of H that k picks. Models: by name, new ones copied from H after the last of their
 // type; parts after the last of their type (assets are last), own index fields; events after the last of their type,
 // their part index remapped, event number +8 past the tile's highest.
@@ -3248,7 +3276,7 @@ static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *mov
     if (!msb_parse(dt, &T) || T.nl != 6) return none;
     enum { MODEL = 0, EVENT = 1, PARTS = 5 };
     memcpy(&M, &T, sizeof M);
-    int nm = T.l[MODEL].n, np = T.l[PARTS].n, ne = T.l[EVENT].n, cap = 64;
+    int nm = T.l[MODEL].n, np = T.l[PARTS].n, ne = T.l[EVENT].n, cap = 4096;  // the team arena adds about 1450 parts
     buf *mod = xalloc(sizeof(buf) * (nm + cap)), *parts = xalloc(sizeof(buf) * (np + cap)), *ev = xalloc(sizeof(buf) * (ne + cap));
     for (int i = 0; i < nm; i++) mod[i] = dup_buf(T.l[MODEL].e[i]);
     for (int i = 0; i < np; i++) parts[i] = dup_buf(T.l[PARTS].e[i]);
@@ -3274,6 +3302,7 @@ static buf msb_with_parts(buf dt, const msb_file *H, const msb_pick *k, int *mov
         }
         buf e = entry_unprefixed(src, 0xc0);
         msb_name(e, b, sizeof b);
+        for (int n = 0; k->unique && n < 10000 && msb_name_taken(parts, np, b); n++) msb_name_next(e), msb_name(e, b, sizeof b);
         for (int k = 0; k < np; k++) {  // a tile part of that name already: the prefixed name stays
             char c[64];
             msb_name(parts[k], c, sizeof c);
@@ -3348,7 +3377,7 @@ static int woods_event_on(buf e, const void *c) {
 }
 static buf msb_tile_with(buf dt, const msb_file *H, int x, int z, int v, int *moved_parts, int *moved_events) {
     woods_tile t = {x, z, v};
-    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0};
+    msb_pick k = {woods_part_on, woods_event_on, &t, {-(float)((x - (x < 44 ? 42 : 46)) * 256 + 128), 0, -(float)((z - 38) * 256 + 128)}, 0, 0, 0};
     return msb_with_parts(dt, H, &k, moved_parts, moved_events);
 }
 // A (first variant, kept outside B's tiles) + B (on B's tiles) -> composed MSB; names_b gets the map-piece model names
@@ -3777,9 +3806,9 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
         gd = aw_read_msb(game_dir, bhd, bdt_path, "m41_00_00_00", &G);
     buf a = {0}, b = {0}, c = {0};
     int ground = 0, plate = 0, seal = 0, ev = 0;
-    msb_pick pg = {aw_named, NULL, "AEG584_410_", {ARENA_X, 0.0f, ARENA_Z}, 1, 0.0f};  // at 0 0 0
-    msb_pick pp = {aw_named, NULL, "AEG001_169_", {ARENA_X - 99.79f, ARENA_FLOOR_Y - ARENA_SINK - 101.08f, ARENA_Z - 82.09f}, 1, 0.0f};  // at 99.81 101.08 82.01
-    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {ARENA_X, ARENA_FLOOR_Y + 0.03f, ARENA_Z}, 1, -82.82f};  // at 0 0 0
+    msb_pick pg = {aw_named, NULL, "AEG584_410_", {ARENA_X, 0.0f, ARENA_Z}, 1, 0.0f, 0};  // at 0 0 0
+    msb_pick pp = {aw_named, NULL, "AEG001_169_", {ARENA_X - 99.79f, ARENA_FLOOR_Y - ARENA_SINK - 101.08f, ARENA_Z - 82.09f}, 1, 0.0f, 0};  // at 99.81 101.08 82.01
+    msb_pick ps = {aw_named, NULL, "AEG099_170_9000", {ARENA_X, ARENA_FLOOR_Y + 0.03f, ARENA_Z}, 1, -82.82f, 0};  // at 0 0 0
     if (td.p && sd.p && gd.p) a = msb_with_parts(empty, &G, &pg, &ground, &ev);
     if (a.p && ground == 1) b = msb_with_parts(a, &T, &pp, &plate, &ev);
     if (b.p && plate == 1) c = msb_with_parts(b, &S, &ps, &seal, &ev);
@@ -3787,6 +3816,63 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
     logf_("arena-world: m60_%d_%d_80: the ground AEG584_410 (%d, top %.2f), the plate AEG001_169 (%d, sunk %.1f m) and the seal AEG099_170 (%d) "
           "at %.1f / %.1f, nothing else%s", ARENA_TILE_X, ARENA_TILE_Z, ground, ARENA_FLOOR_Y, plate, ARENA_SINK, seal, ARENA_X, ARENA_Z, c.p ? "" : "; FAILED");
     free(a.p), free(b.p), free(td.p), free(sd.p), free(gd.p);
+    return c;
+}
+// The team arena (0.5.1-teams1, owner 2026-12-11: 2v2, two forts facing each other, a bigger ground): its own tile file
+// m60_42_39_60 (the DLL gives 42_39 the variant digit 6 on a Team Arena expedition, the other tiles the Arena's 8), on
+// the sea that covers the tile but its south-east corner (the global sea AEG097_000 at y 0; its hole, the island's
+// inside, starts about 25 m south-east of the east fort). Three pieces, every part an asset with its own collision or
+// a look-only one, entity id 0, no enemies, no map collision (a small map's h-collision cannot go into an m60 tile):
+//  - fort A, "with the bridge": the seaside fort m30_30 (its arched bridge AEG568_400 / 401 to the gate, the round
+//    tower AEG568_420 / 421, the fort kit AEG568_4xx, its ground AEG584_303, the shore rocks), turned 45 degrees (the
+//    bridge points south-west) at 50 / 50 and 11 m lower: m30_30 is the same island as m30_00 raised 11 m (the shared
+//    shore rocks AEG004_110 / 114 stand 11 m higher there), so both forts' shores meet the sea at y 0;
+//  - fort B, "without a bridge": the fort on the rocky hill m30_00 (its ground AEG584_300, the walls and towers
+//    AEG030 / AEG599 / AEG552, the rocks), turned -90 (its open low side faces north-east) at -52 / -52;
+//  - between them the ground AEG584_904 of m20_40 (102 x 100 m, y -0.2..1.1, own collision) at 0 / 0.
+// Left out: AEG558 (m30's fort-shaped stand-ins without collision), AEG596 / AEG396 (distant scenery, fog wall), AEG099
+// (gimmicks), AEG599_324, every part with an entity id (doors, chests, levers: their events are not there).
+#define TEAM_TILE "m60_42_39_60"
+static int team_part(buf e, const void *c) {
+    static const char *const SKIP[] = {"AEG558_", "AEG596_", "AEG396_", "AEG099_", "AEG599_324_"};
+    char nm[64];
+    u64 eo = e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
+    (void)c;
+    if (rd32(e.p + 0xc) != 13 || (eo && eo + 4 <= e.n && rd32(e.p + eo))) return 0;
+    msb_name(e, nm, sizeof nm);
+    for (unsigned i = 0; i < sizeof SKIP / sizeof *SKIP; i++) if (!strncmp(nm, SKIP[i], strlen(SKIP[i]))) return 0;
+    return 1;
+}
+static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, buf empty) {
+    msb_file A, B, G;
+    buf ad = aw_read_msb(game_dir, bhd, bdt_path, "m30_30_00_00", &A), bd = aw_read_msb(game_dir, bhd, bdt_path, "m30_00_00_00", &B),
+        gd = aw_read_msb(game_dir, bhd, bdt_path, "m20_40_00_00", &G);
+    buf a = {0}, b = {0}, c = {0};
+    int ground = 0, fa = 0, fb = 0, ev = 0;
+    msb_pick pg = {aw_named, NULL, "AEG584_904_", {0.0f, 0.0f, 0.0f}, 1, 0.0f, 0};
+    msb_pick pa = {team_part, NULL, NULL, {50.0f, -11.0f, 50.0f}, 1, 45.0f, 1};
+    msb_pick pb = {team_part, NULL, NULL, {-52.0f, 0.0f, -52.0f}, 1, -90.0f, 1};
+    if (ad.p && bd.p && gd.p) a = msb_with_parts(empty, &G, &pg, &ground, &ev);
+    if (a.p && ground == 1) b = msb_with_parts(a, &A, &pa, &fa, &ev);
+    if (b.p && fa > 0) c = msb_with_parts(b, &B, &pb, &fb, &ev);
+    if (c.p && fb <= 0) free(c.p), c.p = NULL;
+    // the built tile read back (owner: no mobs): every part an asset (no enemy, dummy enemy, player or collision part),
+    // no event (no generator spot, treasure, spawner) and no region; anything else fails the build
+    int n[8] = {0}, other = 0, enemies = 0;
+    msb_file T;
+    if (c.p && msb_parse(c, &T) && T.nl == 6) {
+        for (int i = 0; i < T.nl; i++) n[i] = T.l[i].n;
+        for (int i = 0; i < T.l[5].n; i++) {
+            u32 t = rd32(T.l[5].e[i].p + 0xc);
+            other += t != 13, enemies += t == 2 || t == 10;
+        }
+    } else if (c.p)
+        other = -1;
+    if (c.p && (other || n[1] || n[2])) free(c.p), c.p = NULL;
+    logf_("arena-world: %s (team arena): the ground AEG584_904 (%d), fort A m30_30 (%d parts), fort B m30_00 (%d parts); read back: %d parts "
+          "(enemy parts %d, other than assets %d), %d models, %d events, %d regions%s", TEAM_TILE, ground, fa, fb, n[5], enemies, other, n[0], n[1], n[2],
+          c.p ? "" : "; FAILED");
+    free(a.p), free(b.p), free(ad.p), free(bd.p), free(gd.p);
     return c;
 }
 static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path) {
@@ -3817,6 +3903,13 @@ static int build_arena_world(const char *game_dir, buf bhd, const char *bdt_path
     }
     logf_("arena-world: %d tiles emptied (variant 8, the sea tile's folder files; m60_%d_%d_80 with the plate), %d lod-1 / lod-2 files emptied "
           "(8 / 6), %d folder files%s", tiles, ARENA_TILE_X, ARENA_TILE_Z, other, files, ok ? "" : "; FAILED");
+    if (ok) {  // the team arena's tile (its own variant: the 1v1 files above stay as they were)
+        buf team = build_team_tile(game_dir, bhd, bdt_path, empty);
+        int c = team.p && write_msb(TEAM_TILE, team) ? arena_copy_folder(bhd, bdt_path, "m60_46_38_00", TEAM_TILE, 1) : -1;
+        ok = c >= 0;
+        logf_("arena-world: %s written with %d folder files%s", TEAM_TILE, c, ok ? "" : "; FAILED");
+        free(team.p);
+    }
     free(empty.p), free(packed.p), free(plate.p), free(d.p);
     return ok;
 }

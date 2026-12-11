@@ -23,7 +23,8 @@
 #define ARENA_KILL_M 5.0f  // the ground's lowest collision is 3.6 m under its top (-1.6 at its edge, under water)
 #define ARENA_SPOT_M 10.0f
 static const float ARENA_PLATE[3] = {-98.0f, 1.97f, 98.0f};  // the middle in m60_42_39, on the ground: the launcher's ARENA_X / ARENA_FLOOR_Y / ARENA_Z
-static void aw_spot(float out[3]) {  // the own start spot, on the floor: host / solo north, joiner south
+static void aw_spot(float out[3]) {  // the own start spot, on the floor: host / solo north, joiner south (the Team Arena: at_spot)
+    if (g_at) return at_spot(out);
     out[0] = ARENA_PLATE[0], out[1] = ARENA_PLATE[1], out[2] = ARENA_PLATE[2] + (g_aw_role == 2 ? -ARENA_SPOT_M : ARENA_SPOT_M);
 }
 static int aw_duel_frame(char *me);  // arena_duel.h: every frame on the island once placed
@@ -140,6 +141,7 @@ static void arena_world_frame(int in_exped) {
     if (!in_exped) {
         if (was && g_arena_world) g_arena_world = 0, aw_duel_left(), logf("arena-world: the expedition is over; normal expeditions again");
         was = 0, g_aw_state = 0;
+        at_relation(0);  // the Team Arena's 16 -> 16 back, whichever way the island was left
         aw_hub_restore_frame();
         return;
     }
@@ -151,16 +153,17 @@ static void arena_world_frame(int in_exped) {
     if (!me || IsBadReadPtr(me, 0x740)) return;
     aw_no_bird(me);
     float p[3], l[3], hit[3];
-    if (g_aw_state == 2 && df_hp(me) > 0 && df_chr_pos(me, p) && aw_local(p, l) && l[1] < ARENA_PLATE[1] - ARENA_KILL_M) {  // every frame
-        logf("arena-world: off the plate: arena-tile local %.1f %.1f %.1f, %.1f m below its floor", l[0], l[1], l[2], ARENA_PLATE[1] - l[1]);
-        if (aw_duel_fell(me)) return;  // a duel: the round is lost, he is put back (arena_duel.h)
+    float kill_y = g_at ? AT_KILL_Y : ARENA_PLATE[1] - ARENA_KILL_M;
+    if (g_aw_state == 2 && df_hp(me) > 0 && df_chr_pos(me, p) && aw_local(p, l) && l[1] < kill_y) {  // every frame
+        logf("arena-world: off the plate: arena-tile local %.1f %.1f %.1f, %.1f m below its floor", l[0], l[1], l[2], kill_y + ARENA_KILL_M - l[1]);
+        if (g_at ? at_fell(me) : aw_duel_fell(me)) return;  // a duel: the round is lost, he is put back (arena_duel.h; arena_team.h)
         aw_kill(me, "off the plate");
         if (df_hp(me) == 0) g_aw_state = 4, g_aw_dead = GetTickCount(), logf("arena-world: DEAD (killed off the plate)");
         else g_aw_state = 0, logf("arena-world: not killed (HP %d): put back on the plate", df_hp(me));
         g_aw_next = GetTickCount() + 200;
         return;
     }
-    if ((g_aw_state == 2 || g_aw_state == 4) && aw_duel_frame(me)) return;  // the duel, every frame (arena_duel.h)
+    if ((g_aw_state == 2 || g_aw_state == 4) && (g_at ? at_frame(me) : aw_duel_frame(me))) return;  // the duel, every frame (arena_duel.h; arena_team.h)
     if ((int)(GetTickCount() - g_aw_next) < 0) return;
     g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : 500);
     unsigned at = *(unsigned *)(me + CHR_BLOCK_ID), id;
@@ -196,9 +199,10 @@ static void arena_world_frame(int in_exped) {
         logf("arena-world: waiting %.1f s: block %08x position %.1f %.1f %.1f, bird route %d, ray down at the spot: %s %.2f (id %08x); loaded:%s",
              (GetTickCount() - g_aw_since) / 1000.0, at, p[0], p[1], p[2], aw_bird_route(me),
              r == 1 ? "hit, arena-tile y" : r == 0 ? "nothing" : r == -1 ? "no physics" : "no frame", hy, r == 1 ? id : 0, loaded);
-        if (hy > ARENA_PLATE[1] - 1 && hy < ARENA_PLATE[1] + 3) {
+        if (hy > spot[1] - (g_at ? 6 : 1) && hy < spot[1] + (g_at ? 8 : 3)) {  // the Team Arena's spots: heights from the layout, a wider window
             float on[3] = {spot[0], hy + 2, spot[2]};
             if (aw_put(me, on, g_aw_role == 2 ? "on the south spot" : "on the north spot")) g_aw_state = 2, g_aw_since = GetTickCount();
+            if (g_at) return at_grid_log();
             static const float R[4] = {5, 10, 15, 20}, D[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // the collision's reach
             char line[400];
             size_t n = 0;
