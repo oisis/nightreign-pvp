@@ -297,7 +297,15 @@ static void aw_enter_reset_hook(void) {
     aw_pouch pouch = {0};
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
     if (on) aw_pouch_read(pd, &pouch);
+    unsigned rel[6] = {0};  // teams7 check: the relics (ChrAsm slots 26..31, pd+0x2f4) stay through it unless GameDataMan +0xd8 is 1
+    for (int i = 0; on && i < 6; i++) rel[i] = *(unsigned *)(pd + 0x2f4 + 4 * i);
     ((void (*)(void))(g_base + 0x200af0))();
+    char *gdm = *(char **)(g_base + 0x3c078d0);
+    if (on)
+        logf("arena-world: relics through the map load's reset (GameDataMan +0xd8 %u +0xda %u): %x %x %x %x %x %x -> %x %x %x %x %x %x",
+             gdm ? (unsigned char)gdm[0xd8] : 255, gdm ? (unsigned char)gdm[0xda] : 255, rel[0], rel[1], rel[2], rel[3], rel[4], rel[5],
+             *(unsigned *)(pd + 0x2f4), *(unsigned *)(pd + 0x2f8), *(unsigned *)(pd + 0x2fc), *(unsigned *)(pd + 0x300), *(unsigned *)(pd + 0x304),
+             *(unsigned *)(pd + 0x308));
     if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0), aw_pouch_put(pd, &pouch, "the map load's loadout reset");
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
