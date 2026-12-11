@@ -333,7 +333,7 @@ static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, t
         if (theirs == -100 || !pd) return;
         g_awd_wlvl_done = 1;
         logf("arena-world duel: weapon levels: ours %d, the opponent's %d: both to %d", g_awd_wlvl, theirs, target);
-        if (target > g_awd_wlvl) aw_weapons_raise(pd, target);
+        if (target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, not only when our top is lower (never lowers)
     }
 }
 static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round when fighting, else just back on the spot

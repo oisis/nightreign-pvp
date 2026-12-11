@@ -151,6 +151,7 @@ static void at_round_start(char *me, int first) {
 }
 static void at_begin(char *me, int target) {
     char *pd = aw_pd(), line[200] = "";
+    int own = -1;
     g_at_won = g_at_lost = g_at_final = 0, memcpy(g_at_res, "...", 4);
     g_awd_after = g_awd_after2 = 0, g_awd_back_at = g_awd_show_at = g_awd_reshow_at = g_awd_end_at = 0;
     clear_notices();
@@ -158,10 +159,10 @@ static void at_begin(char *me, int target) {
     if (g_at_slot >= g_at) ((void (*)(void *, int, unsigned char))(g_base + RVA_ADD_SPEFFECT))(me, TEAM_TEST_SPEFFECT, 0);
     aw_level15("team arena: level 15");
     arena_add(me, ARENA_NODEAD);
-    if (pd) aw_weapon_top(pd, line, sizeof line);
-    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own %d, target %d", g_at_slot, g_at_slot < g_at ? 'A' : 'B',
-         g_aw_role == 1 ? "host" : "joiner", line, g_at_wlvl, target);
-    if (pd && target > g_at_wlvl) aw_weapons_raise(pd, target);
+    if (pd) own = aw_weapon_top(pd, line, sizeof line);  // own top now (the host's g_at_wlvl already holds the target)
+    logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, target %d", g_at_slot, g_at_slot < g_at ? 'A' : 'B',
+         g_aw_role == 1 ? "host" : "joiner", line, own, target);
+    if (pd && target >= 0) aw_weapons_raise(pd, target);  // every hand weapon, whatever our top (never lowers)
     at_round_start(me, 1);
 }
 static void at_upkeep(char *me) {  // every 0.5 s in the match: noDead, level 15, team B's effect
