@@ -1845,6 +1845,36 @@ static void chr_desc(char *c, char *out, size_t n) {
     if (c && companion_npc(c)) snprintf(out, n, "companion NpcParam %d (team %u, ours %d)", *(int *)(c + 0x68), team, our_speffect_active(c));
     else snprintf(out, n, "%s (team %u, ours %d)", chr_who(c), team, c ? our_speffect_active(c) : -1);
 }
+// Gold weapons in PvP (teams8, owner): a gold-base weapon (EquipParamWeapon rarity +0x240 = 3; it cannot be lowered to
+// purple, arena_duel.h) hits a player as a purple one would. The factor from the game's own purple -> gold step:
+// ReinforceParamWeapon 300 (Rare) -> 301 (Rare +1) raises every attack rate 1.00 -> 1.14 (Common +2 -> +3 1.50 -> 1.70,
+// Uncommon +1 -> +2 1.21 -> 1.37: 1.13 each); the 26 [Legendary] weapons' base attack against the median [Rare] of
+// their weapon type: 1.115 (median). So the damage x 100 / 114. The hit's weapon: hit +0x190 (EquipParamWeapon id, as
+// the art gauge reads it, 0x1406cc087); a skill's bullets may carry none (0x1405340ec writes -1), so the gold weapons'
+// skill rows count too: AtkParam_Pc ranges holding only "[AoW <a Legendary weapon>]" rows (186 rows, from the param's
+// names; Starscourge Greatsword's Starcaller Cry, gravity included, is 300405900..921). Player against player of
+// different sides only (invasions, the Arena); PvE unchanged. Logged once per AtkParam row (at most 200).
+#define GOLD_PVP_PCT 88  // 100 / 1.14
+// The hit's damage is taken off HP inside the receive (0x43be60 at 0x43bfde: arena_hp_floor); +0x280 is not final when
+// the receive starts (it is worked out in 0x43d260), so the gold hit is marked here and scaled there.
+static struct { int on, kind, id, weapon; } g_gold_hit;
+static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 300310906}, {300314900, 300317916}, {300405900, 300405921},
+                                            {300408900, 300408911}, {300710900, 300710905}, {300810900, 300810911}, {300900200, 300900222},
+                                            {301115900, 301115915}, {301202900, 301202901}, {301504900, 301511900}, {301711900, 301711945},
+                                            {302006900, 302006914}, {302106900, 302106910}, {302305900, 302305940}, {303309900, 303400002},
+                                            {303400600, 303400605}, {303400900, 303400990}, {303401200, 303401202}};
+static int gold_hit(char *hit, int kind, int id, int *weapon) {
+    *weapon = *(int *)(hit + 0x190);
+    if (*weapon > 0) {
+        _Alignas(16) unsigned ref[16] = {0};
+        ((void (*)(unsigned *, unsigned))(g_base + 0xea7fc0))(ref, (unsigned)*weapon);
+        char *row = *(char **)(ref + 2);
+        if (row && (unsigned char)row[0x240] == 3) return 1;
+    }
+    for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
+        if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
+    return 0;
+}
 static void player_hit_hook(char *module, long long *attacker, char *hit) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
     char *att = NULL;
@@ -1856,10 +1886,13 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int n = g_settings[S_ULT_PVP], d0 = pvp ? *(int *)(hit + 0x280) : 0, hp0 = pvp ? chr_hp(victim) : 0;
     float f0 = pvp ? *(float *)(hit + 0x144) : 0;
     if (ult && n > 0 && n != 100) *(int *)(hit + 0x280) = (int)((long long)d0 * n / 100), *(float *)(hit + 0x144) = f0 * (float)n / 100.0f;
+    int weapon = -1, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon) : 0;
+    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon;  // arena_hp_floor scales the HP change
     int dk = hit && victim && att && att != victim ? *(int *)(hit + 0x44) : -1, did = dk >= 0 ? *(int *)(hit + 0x40) : -1;
     const char *dkind = dk >= 0 && (chr_is_player(att) || companion_npc(att)) ? skill_row_kind(dk, did, att) : NULL;
     int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
     ((void (*)(char *, long long *, char *))(g_base + RVA_PLAYER_HIT_RECV))(module, attacker, hit);
+    g_gold_hit.on = 0;
     static int dlines;
     if (dkind && dlines < 400 && (g_diag_pvp || our_speffect_active(att) == 1 || our_speffect_active(victim) == 1) && !diag_seen(att, victim, did, 500)) {
         char a[96], v[96];
@@ -2170,6 +2203,18 @@ static char *mark_find_hook(void *wcm, unsigned *handle) {
 // the Arena's noDead (every Arena and the hub duel), a hit that would take HP below 1 takes it to 1: the round is lost
 // at HP 1 at once (the duel / team check), no death, no revive.
 static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, unsigned long long b, float c, float e, unsigned long long f) {
+    if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
+        int d0 = d;
+        d = (int)((long long)d * GOLD_PVP_PCT / 100);
+        static unsigned seen[200];
+        static int nseen;
+        int k = 0;
+        while (k < nseen && seen[k] != (unsigned)g_gold_hit.id) k++;
+        if (k == nseen && nseen < 200)
+            seen[nseen++] = (unsigned)g_gold_hit.id, logf("gold pvp: AtkParam %d (%s, weapon %d): damage %d -> %d (x %d%%)", g_gold_hit.id,
+                                                          g_gold_hit.kind == 1 ? "a gold weapon" : "a gold weapon's skill row", g_gold_hit.weapon, -d0, -d,
+                                                          GOLD_PVP_PCT);
+    }
     char *me = local_player();
     char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
     if (d < 0 && m && mods && !IsBadReadPtr(mods, 8) && *mods == m && !IsBadReadPtr(m + 0x140, 4) && *(int *)(m + 0x140) > 0 &&
