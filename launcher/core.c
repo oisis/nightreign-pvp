@@ -2407,6 +2407,7 @@ static int map_tables(buf bundle, int index[4], buf maps[4]) {
 }
 
 static buf camp_variation_rows(buf p);  // with the camp scripts below
+static buf team_lot_rows(buf p);         // with the Team Arena tile below
 // hub-rocks, collision test A: the copies show but have no collision (dev.94, dev.95), and hitCreateType 2 (dev.95) did
 // not change that (reverted). The MSB part has no collision registration of its own (copies and originals differ only
 // in name, number, position, rotation, scale). AssetEnvironmentGeometryParam +0xd behaviorType: paramdef "dynamic (every
@@ -2447,7 +2448,8 @@ static int build_regulation(const char *game_dir) {
     buf bundle = {xalloc((size_t)usize + (1 << 17)), usize};
     buf patched = {0}, body = {0}, param = {0}, param1 = {0}, param2 = {0}, speffect = {0}, speffect2 = {0}, step = {0}, maps[4] = {{0}}, cur = {0}, goods = {0}, shop = {0}, cw = {0}, aet = {0};
     int ok = 0, index, sp_index, npc_index, area_index, goods_index = -1, shop_index = -1, cw_index = -1, aet_index = -1, ae_index = -1, map_index[4] = {-1, -1, -1, -1}, var_index = -1;
-    buf variation = {0};
+    buf variation = {0}, lots = {0};
+    int lot_index = -1;
     u8 *team_row = NULL, *ally_row = NULL;
     if (nr_zstd_decompress(dcx + 0x4C, csize, bundle.p, (size_t)usize + (1 << 17)) != usize) {
         logf_("regulation.bin could not be unpacked");
@@ -2479,6 +2481,8 @@ static int build_regulation(const char *game_dir) {
     } else if ((var_index = bnd4_find(bundle, "\\SmallBaseMapVariationParam.param")) < 0 ||
                !(variation = camp_variation_rows(bnd4_file(bundle, var_index))).p) {
         logf_("The game's SmallBaseMapVariationParam looks different than expected. The game may have been updated; the mod needs an update too.");
+    } else if ((lot_index = bnd4_find(bundle, "\\ItemLotParam_map.param")) < 0 || !(lots = team_lot_rows(bnd4_file(bundle, lot_index))).p) {
+        logf_("The game's ItemLotParam_map looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if (!map_tables(bundle, map_index, maps)) {
         logf_("The game's map pattern tables look different than expected; the two-region maps cannot be built. The game may have been updated; the mod needs an update too.");
     } else {
@@ -2512,6 +2516,7 @@ static int build_regulation(const char *game_dir) {
         cur = bnd4_replace(patched, goods_index, goods), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, shop_index, shop), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, var_index, variation), free(patched.p), patched = cur;
+        cur = bnd4_replace(patched, lot_index, lots), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, cw_index, cw), free(patched.p), patched = cur;
         cur = bnd4_replace(patched, aet_index, aet), free(patched.p), patched = cur;
         logf_("Weapon skill variants: %d hidden rows at the field merchant (%d-%d, %d-%d), recipes %d-%d, %d passive tables added",
@@ -2535,7 +2540,7 @@ static int build_regulation(const char *game_dir) {
         free(out.p);
     }
     free(enc.p); free(bundle.p); free(param1.p); free(param2.p); free(param.p); free(speffect.p); free(speffect2.p); free(step.p); free(patched.p); free(body.p);
-    free(goods.p); free(shop.p); free(variation.p); free(cw.p); free(aet.p);
+    free(goods.p); free(shop.p); free(variation.p); free(lots.p); free(cw.p); free(aet.p);
     for (int t = 0; t < 4; t++) free(maps[t].p);
     return ok;
 }
@@ -3857,14 +3862,38 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
 // ObjActParam +8, flag +0x10); no script. Until teams7 neither event was taken (18 chests that could not be opened). Now
 // both are, for the chests of variation 0 / none (entity block +0x44; m30_30 has its chests twice, variation 0 and 1 on
 // one spot): 6 per fort. Each Treasure as the game's field fort chests on m60_43_37_00 (the same models): ItemLotParam_map
-// 1102000000 (the uncommon fort chest: 5 rows sure, 2 of them weapons, and one at 20%; no key, no flag of its own), its
+// 1102000000 (the uncommon fort chest: 5 rows sure, 2 of them weapons, and one at 20%; no key, no flag of its own; since
+// teams8 the Arena's own copy TEAM_CHEST_LOT, see team_lot_rows), its
 // other fields as there (+0x38 -1, +0x40 01 01 00 01, +0x44 -1, +0x48 ffff, +0x4a 0), its entity 0 (m30's ids belong to
 // m30's scripts); each ObjAct the flag TEAM_CHEST_FLAG + k, the tile's own block (10 42 39 7 nnn, as the native chests'
 // 1043377200..: no script of the game uses 1042397xxx; the DLL clears them at every round start, arena_team.h).
 #define TEAM_TILE "m60_42_39_60"
 #define TEAM_CHESTS 12
 #define TEAM_CHEST_FLAG 1042397200u
-#define TEAM_CHEST_LOT 1102000000u
+// The game gives a lot and every next id after it while there is a row (1102000000..005: one item per row). The
+// Arena's chests (teams8, owner: one talisman each) take a chain of their own, TEAM_CHEST_LOT..+6 (free ids, 1102000017
+// none): copies of 1102000000..005, then one row that is a sure draw from ItemTableParam 1201603 (category 7), the
+// game's own table of 13 talismans (category 4: Cerulean Amber Medallion .. 6110), the one 1201600 draws from. Fields
+// (ItemLotParam, Smithbox NR def): ids +0, categories +0x20, base points +0x40 (u16), counts +0x8a, luck bits +0x92.
+#define TEAM_LOT_GAME 1102000000
+#define TEAM_LOT_ROWS 6
+#define TEAM_TALISMAN_TABLE 1201603
+#define TEAM_CHEST_LOT 1102000010u
+static buf team_lot_rows(buf p) {
+    buf cur = bnd4_copy(p), next;
+    u8 *row = NULL;
+    u64 size = param_row_size(cur);
+    for (int k = 0; k <= TEAM_LOT_ROWS; k++, cur = next) {
+        next = param_insert_sorted(cur, TEAM_LOT_GAME + (k < TEAM_LOT_ROWS ? k : 3), (int)TEAM_CHEST_LOT + k, size, &row);
+        free(cur.p);
+        if (!next.p) return next;
+    }
+    // the talisman row, a copy of 1102000003 (Smithbox's layout checked on it: 1100300, category 7, 200 points, 1 item)
+    if (size < 0x94 || rd32(row) != 1100300 || rd32(row + 0x20) != 7 || rd16(row + 0x40) != 200 || row[0x8a] != 1) return free(cur.p), (buf){0};
+    memset(row, 0, 0x60), memset(row + 0x8a, 0, 8), wr16(row + 0x92, 0);
+    wr32(row, TEAM_TALISMAN_TABLE), wr32(row + 0x20, 7), wr16(row + 0x40, 1000), row[0x8a] = 1;
+    return cur;
+}
 static int team_chest(buf e) {
     char nm[64];
     msb_name(e, nm, sizeof nm);
