@@ -1682,8 +1682,11 @@ static void death_drop(const char *why);
 static int finish_side_ok(char *chr) {  // a down of this local character counts as by the other side
     return chr && chr == local_player() && (our_speffect_active(chr) == 1 || side_count(0) > 0);
 }
+static int chr_hp(char *c);
 static void finish_down_hook(char *chr, char state, float t) {
     ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
+    if (state == 1 && chr && chr == local_player() && !IsBadReadPtr(chr, 0x740))  // teams6 diagnostics: HP and noDead at the down
+        logf("diag hp: we go down: HP %d, state %u, noDead %d, arena %d", chr_hp(chr), (unsigned char)chr[0x710], speffect_on(chr, 90071614), g_arena_world);
     if (state != 1 || chr != local_player() || IsBadReadPtr(chr, 0x740) || chr[0x710] != 1) return;
     if (!finish_side_ok(chr)) {
         logf("finish test: went down (count %u, gauge %.1f): left to the game (no invader in the session)", (unsigned char)chr[0x730],
@@ -1998,8 +2001,30 @@ static void finish_relation_patch(void) {
 // with the attacker, 0x44c6ac without). Logged: every received hit whose victim is downed or whose
 // attacker carries our effect (once a second per call site), and every gauge call.
 static const unsigned RECV_SITES[] = {0x4373d9, 0x437518, 0x441157, 0x51f2cd, 0x53420b};
+// teams6 diagnostics (no behaviour change; owner's test: HP 0 and a death in the Arena despite noDead 90071614). In
+// 0x436530 the victim's flags ([chr+0x1b8]+8 +0x58) choose the damage path: bit 2 -> HP minus hit +0x144 at once
+// (0x490320 at 0x436626, no hit calculation); else (bit 3 only with hit +0x121 == 2) 0x438610 and 0x43d260 (call at
+// 0x4366d6). Each hit on the local player in the Arena or by a team-16 attacker that matters (HP to 1 or less, the state
+// +0x710 changed, hit +0x121 set, the direct path) is logged with HP before / after and noDead, at most 300 lines.
+static int g_hit_path;  // bit 0 the direct HP path, bit 1 0x43d260, for the hit in recv_hit_hook
+static unsigned long long diag_direct_hp(void *m, int d) {
+    g_hit_path |= 1;
+    return ((unsigned long long (*)(void *, int))(g_base + 0x490320))(m, d);
+}
+static unsigned long long diag_hit_calc(void *m, void *a, void *h, unsigned long long f) {
+    g_hit_path |= 2;
+    return ((unsigned long long (*)(void *, void *, void *, unsigned long long))(g_base + 0x43d260))(m, a, h, f);
+}
+static unsigned chr_damage_flags(char *c) {
+    char **mods = c && !IsBadReadPtr(c + 0x1b8, 8) ? *(char ***)(c + 0x1b8) : NULL;
+    char *d = mods && !IsBadReadPtr(mods, 16) ? mods[1] : NULL;
+    return d && !IsBadReadPtr(d + 0x58, 4) ? *(unsigned *)(d + 0x58) : 0xffffffffu;
+}
 static void recv_hit_hook(char *module, char *attacker, char *hit, unsigned long long flag) {
     char *victim = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
+    int mine = victim && victim == local_player() && !IsBadReadPtr(victim, 0x740) && hit && !IsBadReadPtr(hit, 0x290);
+    int hp0 = mine ? chr_hp(victim) : 0, st0 = mine ? (unsigned char)victim[0x710] : 0, nd0 = mine ? speffect_on(victim, 90071614) : 0;  // ARENA_NODEAD
+    g_hit_path = 0;
     unsigned site = (unsigned)((char *)__builtin_return_address(0) - g_base) - 5;
     int vdown = victim && !IsBadReadPtr(victim, 0x740) && victim[0x710] == 1;
     int aours = attacker && !IsBadReadPtr(attacker, 0x200) && our_speffect_active(attacker) == 1;
@@ -2017,6 +2042,86 @@ static void recv_hit_hook(char *module, char *attacker, char *hit, unsigned long
         }
     }
     ((void (*)(char *, char *, char *, unsigned long long))(g_base + 0x436530))(module, attacker, hit, flag);
+    static int lines;
+    if (mine && lines < 300 && (g_arena_world || (attacker && !IsBadReadPtr(attacker, 0x200) && our_speffect_active(attacker) == 1))) {
+        int hp1 = chr_hp(victim), st1 = (unsigned char)victim[0x710];
+        if (hp1 <= 1 || st1 != st0 || hit[0x121] || (g_hit_path & 1))
+            lines++, logf("diag hp: hit on us at %x: HP %d -> %d, state %d -> %d, hit +0x121 %u +0x144 %.1f +0x280 %d, AtkParam_%s %d, flags %08x, path %s, "
+                          "noDead %d -> %d", (unsigned)((char *)__builtin_return_address(0) - g_base) - 5, hp0, hp1, st0, st1, (unsigned char)hit[0x121],
+                          *(float *)(hit + 0x144), *(int *)(hit + 0x280), *(int *)(hit + 0x44) == 1 ? "Pc" : "Npc", *(int *)(hit + 0x40),
+                          chr_damage_flags(victim), g_hit_path == 1 ? "direct (0x490320)" : g_hit_path == 2 ? "0x43d260" : g_hit_path ? "both" : "neither",
+                          nd0, speffect_on(victim, 90071614));
+    }
+}
+// teams6 diagnostics, Ironeye's mark (no behaviour change): 0x140488590(kind, id) at 0x43dadb says a hit is the
+// marking attack (PlayerCommonParam +0x11c); 0x140488840(victim's ScratchedParts module, ...) writes the mark, at
+// 0x43dc08 (the hit) and 0x520641 (a received packet 0x7d); for a victim not owned here it sends packet 0x7d instead
+// (0x14051b930 at 0x488a9e). The receiver loop (0x5204xx): 0x140df1d40 at 0x52058c reads a 0x7d packet (24 bytes),
+// 0x140de53e0 at 0x5205a2 checks it, 0x140519140 at 0x5205c6 finds the character by its handle (and its module
+// [chr+0x1b8]+0x198). Logged, at most 200 lines.
+static int g_mark_lines;
+static void mark_log(const char *fmt, ...) {
+    if (g_mark_lines >= 200) return;
+    g_mark_lines++;
+    char line[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    logf("diag mark: %s", line);
+}
+static const char *chr_who(char *c) {
+    return !c ? "nobody" : c == local_player() ? "the local player" : chr_is_player(c) ? "another player" : "a non-player";
+}
+static unsigned char mark_attack_hook(int kind, int id) {
+    unsigned char r = ((unsigned char (*)(int, int))(g_base + 0x488590))(kind, id);
+    if (r) mark_log("a marking attack hit (AtkParam_%s %d)", kind == 1 ? "Pc" : "Npc", id);
+    return r;
+}
+static unsigned long long mark_write(char *module, unsigned long long a, void *b, unsigned long long c, const char *where) {
+    char *v = module ? ((char *(*)(void *))(g_base + 0x42c120))(module) : NULL;
+    mark_log("%s: mark write on %s (%p, NpcParam %d)", where, chr_who(v), (void *)v, v && !IsBadReadPtr(v + 0x68, 4) ? *(int *)(v + 0x68) : -1);
+    return ((unsigned long long (*)(char *, unsigned long long, void *, unsigned long long))(g_base + 0x488840))(module, a, b, c);
+}
+static unsigned long long mark_write_hit(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "hit"); }
+static unsigned long long mark_write_recv(char *m, unsigned long long a, void *b, unsigned long long c) { return mark_write(m, a, b, c, "packet 0x7d"); }
+static unsigned long long mark_send_hook(void *wcm, unsigned *handle, unsigned long long type, unsigned char *buf, unsigned long long size) {
+    mark_log("packet 0x%llx sent (to the owner of handle %08x %08x; %llu bytes, kind %u)", type & 0xffffffff, handle ? handle[0] : 0, handle ? handle[1] : 0,
+             size & 0xffffffff, buf ? buf[0x10] : 0);
+    return ((unsigned long long (*)(void *, unsigned *, unsigned long long, unsigned char *, unsigned long long))(g_base + 0x51b930))(wcm, handle, type, buf, size);
+}
+static int mark_recv_hook(void *sm, int type, unsigned char *buf, int size) {
+    int n = ((int (*)(void *, int, unsigned char *, int))(g_base + 0xdf1d40))(sm, type, buf, size);
+    if (n == 0x18) {
+        char hex[49];
+        for (int i = 0; i < 24; i++) sprintf(hex + 2 * i, "%02x", buf[i]);
+        mark_log("packet 0x7d received: %s (kind %u)", hex, buf[0x10]);
+    } else if (n) mark_log("packet 0x7d read with %d bytes (not 24): skipped by the game", n);
+    return n;
+}
+static unsigned char mark_check_hook(unsigned char *buf) {
+    unsigned char r = ((unsigned char (*)(unsigned char *))(g_base + 0xde53e0))(buf);
+    if (!r) mark_log("packet 0x7d rejected: its check 0x140de53e0 failed");
+    return r;
+}
+static char *mark_find_hook(void *wcm, unsigned *handle) {
+    char *c = ((char *(*)(void *, unsigned *))(g_base + 0x519140))(wcm, handle);
+    char **mods = c && !IsBadReadPtr(c + 0x1b8, 8) ? *(char ***)(c + 0x1b8) : NULL;
+    if (!c) mark_log("packet 0x7d rejected: no character for handle %08x %08x here", handle[0], handle[1]);
+    else if (!mods || IsBadReadPtr((char *)mods + 0x198, 8) || !*(char **)((char *)mods + 0x198)) mark_log("packet 0x7d rejected: %s has no ScratchedParts module", chr_who(c));
+    else mark_log("packet 0x7d: for %s", chr_who(c));
+    return c;
+}
+static void diag_teams6_install(void) {
+    hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
+    hook_call(0x4366d6, 0x43d260, (void *)diag_hit_calc, "diag hp: the hit calculation");
+    hook_call(0x43dadb, 0x488590, (void *)mark_attack_hook, "diag mark: marking attack");
+    hook_call(0x43dc08, 0x488840, (void *)mark_write_hit, "diag mark: mark write (hit)");
+    hook_call(0x520641, 0x488840, (void *)mark_write_recv, "diag mark: mark write (packet 0x7d)");
+    hook_call(0x488a9e, 0x51b930, (void *)mark_send_hook, "diag mark: packet 0x7d send");
+    hook_call(0x52058c, 0xdf1d40, (void *)mark_recv_hook, "diag mark: packet 0x7d read");
+    hook_call(0x5205a2, 0xde53e0, (void *)mark_check_hook, "diag mark: packet 0x7d check");
+    hook_call(0x5205c6, 0x519140, (void *)mark_find_hook, "diag mark: packet 0x7d character");
 }
 static void gauge_nohit_hook(char *chr, char *attacker, char *hit) {
     float before = chr && !IsBadReadPtr(chr, 0x740) ? *(float *)(chr + 0x714) : -1;
@@ -3457,6 +3562,7 @@ static void hook_acceptance(void) {
     }
     if (1) {
         for (unsigned i = 0; i < 5; i++) hook_call(RECV_SITES[i], 0x436530, (void *)recv_hit_hook, "finish test: hit receive log");
+        diag_teams6_install();
         hook_call(0x44c6ac, 0x66dec0, (void *)gauge_nohit_hook, "finish test: gauge call log");
     }
     if (1) {
