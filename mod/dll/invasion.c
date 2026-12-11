@@ -27,6 +27,7 @@
 #define MOD_VERSION "dev"
 #endif
 static int g_cap_remote = 2;  // remote player slots in effect (5 once the capacity patch is in, capacity.h)
+static int *g_cap_hp;  // the HUD's per-slot last HP (capacity.h), zeroed at every map load
 #define GAME_TIMESTAMP 0x69e0dc2a  // nightreign.exe 1.3.3, Steam build 22818764
 
 // Session manager (same first fields as Elden Ring's CSSessionManager).
@@ -677,6 +678,7 @@ static void msb_load_hook(char *step) {
     static char *last_step;
     static unsigned last_map;
     unsigned map = *(unsigned *)(step + 0xdc);
+    if (g_cap_hp) memset(g_cap_hp, 0, 5 * sizeof *g_cap_hp);  // no stale HP for the next map's HUD
     if (step != last_step || map != last_map) {
         last_step = step, last_map = map;
         char *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
@@ -8105,9 +8107,9 @@ static void diff_region(diff_t *d, void *base, unsigned bytes) {
 }
 static void level_watch(void) {
     static DWORD next;
-    static diff_t pd, cm, sl[4];
+    static diff_t pd, cm, sl[5];  // one per remote slot (g_cap_remote, 5 at most)
     pd.name = "player data", cm.name = "character data", sl[0].name = "other slot 0", sl[1].name = "other slot 1";
-    sl[2].name = "other slot 2", sl[3].name = "other slot 3";
+    sl[2].name = "other slot 2", sl[3].name = "other slot 3", sl[4].name = "other slot 4";
     if (!g_debug_log || (int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 1000;
     char *ps = *(char **)(g_base + 0x3c078d0);

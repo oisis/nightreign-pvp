@@ -17,6 +17,17 @@
 //    owner, allies) 0/1 first, invaders 2/3/4 first (lobby member data role at that moment; no role yet = invader), slot-test reverses each group;
 //  - the id sync 0x1401fc260 offline branch clears slots 0 and 1 itself; our wrapper clears 2 to 4 too.
 //  - the party list (3 entries, kept) gets only the local player's side: the remote add 0x140c44760 through party_add.
+//  - the HUD's enemy-tag check 0x1407c5710 keeps each remote slot's last HP (slot +0x10) in an int array at CSFeMan
+//    (*0x143c14a70) +0xd5f0, room for 2 and filled for every slot the count 0x1401fe4c0 gives: with 5 slots its writes
+//    reach +0xd600, the low half of the allocator pointer of the container at +0xd5f8 (0x1407de930(+0xd5f8, 28)),
+//    and the HUD's destructor (0x1407c1270 -> 0x1407dea60) then calls through 0x1_00000000: the crash at
+//    exe+0x7dea8c "reading 0x68" on every map load after the HUD ran (0.5.1-teams1..dev.94; with 4 slots the writes
+//    ended at +0xd5fc, inside that container's first qword). The array's lea at 0x1407c582c (lea rdi,[rsi+0xd5f0])
+//    points at our own 5 ints near the image instead (lea rdi,[rip+..]), zeroed at every map load (msb_load_hook; the
+//    HUD itself is rebuilt there), so a new map's HUD starts from 0 (0 never fires the HP-drop check).
+//    Every other user of the slot count / getter was read again for 5 slots: vectors sized or pushed by the count
+//    (0x1408d25b0, 0x1408de470, 0x14090dc80, 0x140ac9de0), bounds-checked (0x14090ee00), per-slot fields only
+//    (0x140b5f190, 0x140ddbbc0), explicit 0/1 (0x140211350, 0x140bd8b80), or the slot of one member (network).
 // Not changed (display limits accepted by the owner): named messages 0x140bd8b80 and result data 0x140211350 keep
 // local + slots 0/1.
 typedef struct { unsigned rva; unsigned char n; const char *orig, *repl; } cap_site;
@@ -149,9 +160,27 @@ static void capacity_install(void) {  // DllMain
             return;
         }
     }
+    unsigned char *hp_lea = (unsigned char *)g_base + 0x7c582c;
+    if (memcmp(hp_lea, "\x48\x8d\xbe\xf0\xd5\x00\x00", 7)) {
+        logf("capacity: HUD slot HP array (%x) not as expected: nothing patched", 0x7c582c);
+        return;
+    }
     // the slot allocation stub: rcx = &steam id ([rsp+0x28] at our entry = the caller's [rsp+0x20]), then slot_alloc
-    unsigned char *stub = near_alloc(24), *pstub = near_alloc(24);
-    if (!stub || !pstub) { logf("capacity: no memory near the game: nothing patched"); return; }
+    unsigned char *stub = near_alloc(24), *pstub = near_alloc(24), *hp_ints = near_alloc(32);
+    if (!stub || !pstub || !hp_ints) { logf("capacity: no memory near the game: nothing patched"); return; }
+    {  // first, the HUD's slot HP array (harmless with the game's 2 slots if a site below fails and is undone)
+        DWORD old;
+        memset(hp_ints, 0, 32);
+        if (!VirtualProtect(hp_lea + 2, 1, PAGE_EXECUTE_READWRITE, &old)) { logf("capacity: cannot write site %x: nothing patched", 0x7c582c); return; }
+        hp_lea[2] = 0x3d;  // lea rdi,[rip+rel32]
+        VirtualProtect(hp_lea + 2, 1, old, &old);
+        if (!patch_rel32(hp_lea + 3, hp_lea + 7, hp_ints)) {
+            if (VirtualProtect(hp_lea + 2, 1, PAGE_EXECUTE_READWRITE, &old)) hp_lea[2] = 0xbe, VirtualProtect(hp_lea + 2, 1, old, &old);
+            logf("capacity: cannot write site %x: nothing patched", 0x7c582c);
+            return;
+        }
+    }
+    g_cap_hp = (int *)hp_ints;
     void *pf = (void *)party_add;  // the party add stub: r8 = &steam id ([rsp+0x30] at our entry = the caller's [rsp+0x28])
     memcpy(pstub, "\x4c\x8d\x44\x24\x30\x48\xb8", 7);  // lea r8,[rsp+0x30]; mov rax, imm64
     memcpy(pstub + 7, &pf, 8);
@@ -183,5 +212,5 @@ static void capacity_install(void) {  // DllMain
     patch_rel32((unsigned char *)g_base + 0xdf5f0e + 1, (unsigned char *)g_base + 0xdf5f0e + 5, stub);
     patch_rel32((unsigned char *)g_base + 0xc44760 + 1, (unsigned char *)g_base + 0xc44760 + 5, pstub);
     g_cap_remote = 5;
-    logf("capacity: %d remote player slots (patched %u sites); party list: the local player's side only", g_cap_remote, patched + 6);
+    logf("capacity: %d remote player slots (patched %u sites); party list: the local player's side only", g_cap_remote, patched + 7);
 }
