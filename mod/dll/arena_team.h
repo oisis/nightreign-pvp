@@ -15,7 +15,7 @@
 // downed, a death, off the island) it shows YOU DIED and goes to its fort's bench, held there with HP full; the host
 // decides a round once a whole team is out ('D' both). Always three rounds; VICTORY / DEFEAT (none on a tie) and "You
 // won N of 3 rounds", then home as the duel goes. Fewer others in the world than the teams have, 10 s: "Your opponent
-// has left the Arena", home.
+// has left the Arena", home; meanwhile the countdown is held.
 #define AT_READY_KEY "nrpvp_atr"
 #define AT_OUT_KEY "nrpvp_ato"
 #define AT_TEAMS_KEY "nrpvp_atm"
@@ -271,8 +271,9 @@ static int at_frame(char *me) {
     aw_shows(now);
     if (g_at_st == AT_OVER) return 0;
     if (g_at_st == AT_WAIT) return at_wait(me, now, alive);
+    int others = g_at_st <= AT_ROUND_OVER ? at_others() : 0;
     if (g_at_st <= AT_ROUND_OVER) {
-        if (at_others() >= 2 * g_at - 1) g_at_gone = 0;
+        if (others >= 2 * g_at - 1) g_at_gone = 0;
         else if (!g_at_gone) g_at_gone = now | 1;
         else if ((int)(now - g_at_gone) > 10000) {
             notice(12);  // "Your opponent has left the Arena"
@@ -285,6 +286,7 @@ static int at_frame(char *me) {
     switch (g_at_st) {
     case AT_COUNT:
     case AT_FIGHT: {
+        if (g_at_st == AT_COUNT && aw_count_held(others < 2 * g_at - 1, &g_at_at, g_at_cd, now)) return 0;
         if (g_at_st == AT_COUNT && (int)(now - g_at_at) >= 0)
             for (int k = (int)((now - g_at_at) / 1000); g_at_cd <= k && g_at_cd < 4; g_at_cd++) {
                 static const char *const DIGIT[3] = {"countdown 3", "countdown 2", "countdown 1"};
@@ -328,7 +330,7 @@ static int at_frame(char *me) {
         else  // the duel's round texts, as long as no round was drawn
             g_awd_after = draws ? 0 : ARENA_TEXT_ROW + (round == 1 ? i_lost : g_at_won == 2 ? 2 : g_at_won == 1 ? (i_lost ? 4 : 3) : 5), g_awd_after2 = 0;
         g_awd_final = g_at_final;
-        g_at_st = AT_ROUND_OVER, g_at_fade_at = (now + 2000) | 1, g_at_move_at = (now + 2700) | 1;
+        g_at_st = AT_ROUND_OVER, g_at_fade_at = (now + AW_FADE_MS) | 1, g_at_move_at = (now + AW_FADE_MS + 700) | 1;
         return 0;
     }
     case AT_ROUND_OVER:

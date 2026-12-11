@@ -21,11 +21,13 @@
 //    join_over (the invasion's way home: Unregister, gm+0xaf1), the host by the game's game over (0x6af900, arena6);
 //  - weapons: the hub's weapons are kept through the start's loadout reset (aw_setup_hook); both weapon levels go to
 //    the higher of the two (aw_weapons_raise; key AW_LVL_KEY);
-//  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold.
+//  - the opponent gone 10 s (its character not in our world): a notice, then back to the Roundtable Hold; while it is
+//    gone the countdown is held (aw_count_held).
 #define AW_WAIT_S 180
 #define AW_RESULT_MS 12000
 #define AW_COUNT_ROW (ARENA_TEXT_ROW + 10)  // launcher (AW_COUNT_ROWS): "3", "2", "1"
 #define AW_LVL_KEY "nrpvp_awlvl"
+#define AW_FADE_MS 5000  // a round's end: our fade to black this long after YOU DIED / RIVAL FELLED (teams6: the death is seen first)
 #define AW_EMPTY_WEAPON 110000  // the game's empty weapon slot (0x1401f46f0)
 enum { AWD_WAIT, AWD_COUNT, AWD_FIGHT, AWD_ROUND_OVER, AWD_RESULT, AWD_OVER };
 static int g_awd, g_awd_cd, g_awd_lost, g_awd_won, g_awd_final, g_awd_after, g_awd_after2, g_awd_fell, g_awd_wlvl, g_awd_wlvl_done;
@@ -315,6 +317,14 @@ static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round w
     aw_put(me, s, "back on the own spot (off the island in a duel)");
     return 1;
 }
+// The countdown is held while an opponent is missing (teams6; the 10 s give-up runs meanwhile): the next digit comes 1 s
+// after they are back. 1 = held this frame.
+static int aw_count_held(int missing, DWORD *at, int cd, DWORD now) {
+    static int held;
+    if (missing != held) held = missing, logf("arena: countdown %s", missing ? "held: an opponent is not in our world" : "goes on: the opponents are back");
+    if (missing) *at = (now + 1000 - 1000u * (unsigned)cd) | 1;
+    return missing;
+}
 static void aw_shows(DWORD now) {  // the fade back and the result banners when due (the duel's and the Team Arena's)
     if (g_awd_back_at && (int)(now - g_awd_back_at) >= 0) g_awd_back_at = 0, arena_fade(0.0f, 0.5f, 0, "back");
     if (g_awd_show_at && (int)(now - g_awd_show_at) >= 0) {
@@ -376,6 +386,7 @@ static int aw_duel_frame(char *me) {
             notice(10);  // "Searching for an opponent..."
         return 0;
     case AWD_COUNT:
+        if (aw_count_held(!o, &g_awd_at, g_awd_cd, now)) return 0;
         if ((int)(now - g_awd_at) < 0) return 0;
         for (int k = (int)((now - g_awd_at) / 1000); g_awd_cd <= k && g_awd_cd < 4; g_awd_cd++) {
             static const char *const DIGIT[3] = {"countdown 3", "countdown 2", "countdown 1"};
@@ -407,7 +418,7 @@ static int aw_duel_frame(char *me) {
         } else
             g_awd_after = ARENA_TEXT_ROW + (round == 1 ? (i_lost ? 1 : 0) : won == 2 ? 2 : won == 1 ? (i_lost ? 4 : 3) : 5), g_awd_after2 = 0;
         g_awd_final = final;
-        g_awd = AWD_ROUND_OVER, g_awd_fade_at = (now + 2000) | 1, g_awd_move_at = (now + 2700) | 1;
+        g_awd = AWD_ROUND_OVER, g_awd_fade_at = (now + AW_FADE_MS) | 1, g_awd_move_at = (now + AW_FADE_MS + 700) | 1;
         return 0;
     }
     case AWD_ROUND_OVER:
