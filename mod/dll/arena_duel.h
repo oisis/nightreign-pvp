@@ -228,15 +228,60 @@ static int aw_equip_kept(char *pd, const unsigned keep[6], const char *why, int 
          line, added, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2), aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
     return added;
 }
+// The pouch (teams7, owner: the Sparring Grounds' goods do not come along). The resets empty the inventory and the 18
+// quick item slots (0x14020d090: 0x1401f6660, 0x1401f7620), as every expedition start and the hub's load do (vanilla:
+// borrowed goods stay in the Sparring Grounds). For an Arena the goods in the quick slots are put back after a reset the
+// way the start's class goods are (0x140204e80): 0x1406a02f0(gaitem manager, &handle, goods id), 0x1401f0160(pd+0x1d8,
+// &handle, count, handle byte 4, 0, 0) -> inventory index, 0x1406c1c80 (release), 0x1401f3960(pd+0x1d8, slot, index),
+// then 0x1401f3990 (the chosen slot). The slots: EquipItemData pd+0x420, slot s (0x20..0x31) {handle, inventory index}
+// at +8 + (s - 0x20) * 8 (0x1401f7840), its inventory at +0x98; a goods handle 0xb0000000 | id; the count 0x1401f5ca0(
+// inventory, index). Only goods the Sparring Grounds lend (EquipParamGoods +0x49 bit 3, 0x140e8d840): no flask twice.
+typedef struct { unsigned id[18], n[18]; } aw_pouch;
+static void aw_pouch_read(char *pd, aw_pouch *p) {
+    char *eid = pd + 0x420, *inv = *(char **)(eid + 0x98);
+    for (int s = 0; s < 18; s++) {
+        unsigned h = *(unsigned *)(eid + 8 + s * 8);
+        int idx = *(int *)(eid + 12 + s * 8);
+        _Alignas(16) int ref[4] = {-1, 0, 0, 0};
+        p->id[s] = p->n[s] = 0;
+        if (h >> 28 != 0xb || idx < 0 || !inv) continue;
+        ((void (*)(int *, unsigned))(g_base + 0xe8d840))(ref, h & 0xfffffff);
+        char *row = *(char **)(ref + 2);
+        if (row && (row[0x49] & 8)) p->id[s] = h & 0xfffffff, p->n[s] = ((unsigned (*)(char *, int))(g_base + 0x1f5ca0))(inv, idx);
+    }
+}
+static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
+    char *gm = *(char **)(g_base + 0x3c131c8), *eid = pd + 0x420, line[400];
+    size_t n = 0;
+    int added = 0;
+    line[0] = 0;
+    for (int s = 0; gm && s < 18; s++) {
+        if (!want->id[s] || !want->n[s]) continue;
+        unsigned h = *(unsigned *)(eid + 8 + s * 8);
+        if (h >> 28 == 0xb && (h & 0xfffffff) == want->id[s] && *(int *)(eid + 12 + s * 8) >= 0) continue;  // still there
+        _Alignas(16) unsigned hd[4] = {0};  // the handle (byte 4 goes to 0x1401f0160, as at 0x1402051ac)
+        ((void *(*)(char *, unsigned *, unsigned))(g_base + 0x6a02f0))(gm, hd, want->id[s]);
+        int idx = ((int (*)(char *, unsigned *, int, unsigned char, unsigned char, unsigned char))(g_base + 0x1f0160))(pd + 0x1d8, hd, (int)want->n[s],
+                                                                                                           ((unsigned char *)hd)[4], 0, 0);
+        ((void (*)(unsigned *))(g_base + 0x6c1c80))(hd);
+        if (idx >= 0) ((void (*)(char *, int, int))(g_base + 0x1f3960))(pd + 0x1d8, 0x20 + s, idx), added++;
+        if (n + 32 < sizeof line) n += snprintf(line + n, sizeof line - n, " slot %d: %u x%u (index %d)", s, want->id[s], want->n[s], idx);
+    }
+    if (added) ((void (*)(char *))(g_base + 0x1f3990))(pd + 0x1d8);
+    logf("arena-world: %s: the pouch's lent goods put back: %d%s", why, added, line);
+}
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     unsigned keep[6] = {0};
     int on = g_arena_world && pd && !IsBadReadPtr(pd, 0x400);
+    aw_pouch pouch = {0};
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    if (on) aw_pouch_read(pd, &pouch);
     ((void (*)(void *, char *, unsigned))(g_base + 0x202aa0))(gdm, pd, init_id);
     if (!on) return (void)logf("arena-world: the start's loadout reset ran (init %u), not an Arena start: left as the game's", init_id);
     char why[64];
     snprintf(why, sizeof why, "the start's loadout reset (init %u)", init_id);
     aw_equip_kept(pd, keep, why, 1);
+    aw_pouch_put(pd, &pouch, why);
 }
 // The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
 // the flask line "set at 200ed7" is inside it): GameDataMan::Reset_forEnterIngameTutorial 0x140200af0 (void; the player
@@ -249,18 +294,22 @@ static void aw_enter_reset_hook(void) {
     char *pd = aw_pd();
     unsigned keep[6] = {0};
     int on = g_arena_world && pd;
+    aw_pouch pouch = {0};
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
+    if (on) aw_pouch_read(pd, &pouch);
     ((void (*)(void))(g_base + 0x200af0))();
-    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
+    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0), aw_pouch_put(pd, &pouch, "the map load's loadout reset");
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
 // equipped again once back in the Roundtable Hold (3 s after our character is there) wherever a slot holds another id.
 // Back from an expedition the hub had the class's weapon only (Deck arena7 01:29:29: 5 of 6 slots 110000): the
 // borrowed Sparring Grounds weapons (EquipParamWeapon enableSparringGrounds 1, flag 0) do not come back by themselves.
+static aw_pouch g_aw_hub_pouch;  // the hub's lent goods in the quick slots at the Arena entry
 static void aw_hub_snapshot(void) {
     char *pd = aw_pd();
     g_aw_hub_kept = pd != NULL, g_aw_hub_restore = 0;
     for (int i = 0; pd && i < 6; i++) g_aw_hub_weapons[i] = aw_weapon_id(pd, i);
+    if (pd) aw_pouch_read(pd, &g_aw_hub_pouch);
     logf("arena-world: the hub's hand weapons at the Arena entry: %u %u %u %u %u %u", g_aw_hub_weapons[0], g_aw_hub_weapons[1], g_aw_hub_weapons[2],
          g_aw_hub_weapons[3], g_aw_hub_weapons[4], g_aw_hub_weapons[5]);
 }
@@ -272,6 +321,7 @@ static void aw_hub_restore_frame(void) {  // every frame out of the island (aren
     if ((int)(GetTickCount() - since) < 3000 || !pd) return;
     g_aw_hub_restore = 0, since = 0;
     aw_equip_kept(pd, g_aw_hub_weapons, "back in the Roundtable Hold: the hub's loadout from before the Arena", 1);
+    aw_pouch_put(pd, &g_aw_hub_pouch, "back in the Roundtable Hold");
 }
 
 // --- The duel ---------------------------------------------------------------------------------------------------------
