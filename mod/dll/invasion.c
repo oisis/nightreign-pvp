@@ -2146,7 +2146,25 @@ static char *mark_find_hook(void *wcm, unsigned *handle) {
     else mark_log("packet 0x7d: for %s", chr_who(c));
     return c;
 }
+// HP floor (teams7, owner's option 1A): noDead 90071614 did not hold on this path (dev.96: "HP 42 -> 0 ... path
+// 0x43d260, noDead 1 -> 1"; a death, the game's revive and ~23 s of black). 0x43be60 takes a hit's damage off HP at
+// 0x43bfde: 0x140426130(data module, -hit +0x280, ...) -> 0x140427bc0 (HP + delta). For the local player while it has
+// the Arena's noDead (every Arena and the hub duel), a hit that would take HP below 1 takes it to 1: the round is lost
+// at HP 1 at once (the duel / team check), no death, no revive.
+static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, unsigned long long b, float c, float e, unsigned long long f) {
+    char *me = local_player();
+    char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    if (d < 0 && m && mods && !IsBadReadPtr(mods, 8) && *mods == m && !IsBadReadPtr(m + 0x140, 4) && *(int *)(m + 0x140) > 0 &&
+        *(int *)(m + 0x140) + d < 1 && speffect_on(me, 90071614)) {  // ARENA_NODEAD
+        static int lines;
+        if (lines++ < 100) logf("arena: HP floor: a hit of %d on HP %d stops at 1", -d, *(int *)(m + 0x140));
+        d = 1 - *(int *)(m + 0x140);
+    }
+    typedef unsigned long long (*hp_add)(char *, int, unsigned long long, unsigned long long, float, float, unsigned long long);
+    return ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+}
 static void diag_teams6_install(void) {
+    hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
     hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
     hook_call(0x4366d6, 0x43d260, (void *)diag_hit_calc, "diag hp: the hit calculation");
     hook_call(0x43dadb, 0x488590, (void *)mark_attack_hook, "diag mark: marking attack");

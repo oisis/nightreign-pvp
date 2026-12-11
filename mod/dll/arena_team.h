@@ -301,10 +301,11 @@ static int at_frame(char *me) {
         if (g_at_st == AT_FIGHT && now - g_at_at >= 1000) {
             int hp = df_hp(me), down = me[0x710] == 1;
             if (!g_at_out && (g_aw_died || g_at_fell || (hp >= 0 && hp <= 1) || down)) {
-                g_at_out = 1, g_at_bench_at = (now + 2000) | 1;
+                g_at_out = 1, g_at_bench_at = (now + AW_FADE_MS) | 1;  // teams7: the scene seen as long as the duel's (was 2 s)
                 at_mine(AT_OUT_KEY, round);
                 arena_banner(3000, "YOU DIED: out for this round");
-                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in 2 s", round, hp, down, g_aw_died, g_at_fell);
+                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in %d s", round, hp, down, g_aw_died, g_at_fell,
+                     AW_FADE_MS / 1000);
             }
             g_aw_died = g_at_fell = 0;
             if (g_at_out && g_at_bench_at && (int)(now - g_at_bench_at) >= 0 && alive) {
