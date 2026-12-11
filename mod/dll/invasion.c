@@ -2242,7 +2242,7 @@ static void map_list_draw(const char *where, char *ctl, char *list, int selected
 }
 static void marker_tick(void) {
     static DWORD next;
-    static char last[4][0x60];
+    static char last[5][0x60];  // one per remote slot; was [4] with 5 slots: the 5th overwrote the CRT's startup lock (exit hang)
     char *m = g_map_dialog_model ? g_map_dialog_model : g_view_models[0] ? g_view_models[0] : g_view_models[1];
     if (!m || (int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 2000;
@@ -2251,7 +2251,7 @@ static void marker_tick(void) {
         return;
     }
     char **b = *(char ***)(m + 0xb0), **e = *(char ***)(m + 0xb8);
-    for (int i = 0; b && b + i < e && i < g_cap_remote; i++) {  // one pin per remote slot (0x14090dc80: 0x1401fe4c0 pins)
+    for (int i = 0; b && b + i < e && i < g_cap_remote && i < 5; i++) {  // one pin per remote slot (0x14090dc80: 0x1401fe4c0 pins)
         char *pin = b[i];
         if (!pin || IsBadReadPtr(pin, 0x60) || !memcmp(last[i], pin, 0x60)) continue;
         memcpy(last[i], pin, 0x60);
@@ -4664,13 +4664,13 @@ static void name_watch(char *sm, const char *side, int fill) {
 // sides: each slot's handle and HP, and the HP of the character with that handle as this machine sees it.
 static void slot_hp_watch(const char *side) {
     static DWORD next;
-    static int last[4][2] = {{-9, -9}, {-9, -9}, {-9, -9}, {-9, -9}};
+    static int last[5][2] = {{-9, -9}, {-9, -9}, {-9, -9}, {-9, -9}, {-9, -9}};  // one per remote slot
     if ((int)(GetTickCount() - next) < 0) return;
     next = GetTickCount() + 2000;
     char *ps = *(char **)(g_base + 0x3c078d0), *wcm = *(char **)(g_base + 0x3c0f0a8);
     char *slots = ps ? *(char **)(ps + 0x10) : NULL;
     if (!slots || !wcm || IsBadReadPtr(slots, g_cap_remote * 0x8a0)) return;
-    for (int i = 0; i < g_cap_remote; i++) {
+    for (int i = 0; i < g_cap_remote && i < 5; i++) {
         char *sl = slots + i * 0x8a0;
         int hp = *(int *)(sl + 0x10), chp = -1;
         unsigned long long h = *(unsigned long long *)(sl + 8);  // run 19: the player number, not a handle
@@ -8456,7 +8456,7 @@ static void level_watch(void) {
     diff_region(&st, ps, 0x400);
     if (g_join_in_world()) {
         char *slots = *(char **)(ps + 0x10);
-        for (int i = 0; i < g_cap_remote; i++) diff_region(&sl[i], slots ? slots + i * 0x8a0 : NULL, 0x8a0);
+        for (int i = 0; i < g_cap_remote && i < 5; i++) diff_region(&sl[i], slots ? slots + i * 0x8a0 : NULL, 0x8a0);
     }
 }
 static DWORD WINAPI run(LPVOID self) {
