@@ -138,9 +138,26 @@ static void at_publish(void) {  // host: the game key from the weapon target and
     snprintf(g_at_game, sizeof g_at_game, "%d,%.3s", g_at_wlvl, g_at_res);
     lobby_set(AT_GAME_KEY, g_at_game);
 }
+// The forts' 12 chests (launcher build_team_tile: Treasure + ObjAct, ObjAct flags AT_CHEST_FLAG + 0..11) closed again at
+// every round start on every machine: the chest's state (CSObjActTreasureBoxState, vtable 0x142c290e0) reads its flag
+// anew each time (0x1405d6750 -> 0x5e7260), its opening sets it (0x1405d6770). Logged: how many were open, and any flag
+// without a block (-1: its writes are dropped, the chest would never close).
+#define AT_CHEST_FLAG 1042397200
+#define AT_CHESTS 12
+static void at_chests_close(void) {
+    char *man = flag_man();
+    int open = 0, none = 0;
+    for (int k = 0; man && k < AT_CHESTS; k++) {
+        int st = flag_state_in(man, AT_CHEST_FLAG + k);
+        open += st == 1, none += st < 0;
+        if (st == 1) two_flag(AT_CHEST_FLAG + k, 1, 0);
+    }
+    logf("team arena: the forts' chests closed for the round: %d were open, %d flags without a block%s", open, none, man ? "" : " (no flag manager)");
+}
 static void at_round_start(char *me, int first) {
     float s[3];
     g_at_out = 0, g_at_fell = 0, g_aw_died = 0;
+    at_chests_close();
     at_spot(s);
     at_place(me, s, g_at_slot < g_at ? "team arena round start: fort A" : "team arena round start: fort B");
     arena_refill(me);

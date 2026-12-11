@@ -3851,14 +3851,46 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
 //    the bridge, 2.07 m lower so that floor meets the deck, the bridge's end 3 m over it (teams5: 36 m nearer fort A);
 //  - between them the ground AEG584_904 of m20_40 (102 x 100 m, y -0.2..1.1, own collision) at 0 / 0, under the bridge.
 // Left out: AEG558 (m30's fort-shaped stand-ins without collision), AEG596 / AEG396 (distant scenery, fog wall), AEG099
-// (gimmicks), AEG599_324, AEG568_400 (above), every part with an entity id (doors, chests, levers: their events are not there).
+// (gimmicks), AEG599_324, AEG568_400 (above), every part with an entity id (doors, levers: their events are not there).
+// The chests (0.5.1-teams7, owner: openable, 5-10 items): AEG599_902 (uncommon) / AEG599_903 (common), entity 0, open
+// through two MSB events of their own, a Treasure (type 4, part index type data +8) and an ObjAct (7, part index +4,
+// ObjActParam +8, flag +0x10); no script. Until teams7 neither event was taken (18 chests that could not be opened). Now
+// both are, for the chests of variation 0 / none (entity block +0x44; m30_30 has its chests twice, variation 0 and 1 on
+// one spot): 6 per fort. Each Treasure as the game's field fort chests on m60_43_37_00 (the same models): ItemLotParam_map
+// 1102000000 (the uncommon fort chest: 5 rows sure, 2 of them weapons, and one at 20%; no key, no flag of its own), its
+// other fields as there (+0x38 -1, +0x40 01 01 00 01, +0x44 -1, +0x48 ffff, +0x4a 0), its entity 0 (m30's ids belong to
+// m30's scripts); each ObjAct the flag TEAM_CHEST_FLAG + k, the tile's own block (10 42 39 7 nnn, as the native chests'
+// 1043377200..: no script of the game uses 1042397xxx; the DLL clears them at every round start, arena_team.h).
 #define TEAM_TILE "m60_42_39_60"
+#define TEAM_CHESTS 12
+#define TEAM_CHEST_FLAG 1042397200u
+#define TEAM_CHEST_LOT 1102000000u
+static int team_chest(buf e) {
+    char nm[64];
+    msb_name(e, nm, sizeof nm);
+    return !strncmp(nm, "AEG599_902_", 11) || !strncmp(nm, "AEG599_903_", 11);
+}
+static int part_variation(buf e) {
+    u64 eo = e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
+    return eo && eo + 0x48 <= e.n ? (int)rd32(e.p + eo + 0x44) : -1;
+}
+static int team_part(buf e, const void *c);
+static int team_event(buf e, const void *c) {  // a Treasure / ObjAct of a chest team_part takes
+    const msb_file *H = c;
+    u32 t = rd32(e.p + 0xc);
+    u64 to = e.n >= 0x28 ? rd64(e.p + 0x20) : 0;
+    int fo = t == 4 ? 8 : t == 7 ? 4 : -1, i;
+    if (fo < 0 || !to || to + fo + 4 > e.n) return 0;
+    i = (int)rd32(e.p + to + fo);
+    return i >= 0 && i < H->l[5].n && team_part(H->l[5].e[i], NULL) && team_chest(H->l[5].e[i]);
+}
 static int team_part(buf e, const void *c) {
     static const char *const SKIP[] = {"AEG558_", "AEG596_", "AEG396_", "AEG099_", "AEG599_324_", "AEG568_400_"};
     char nm[64];
     u64 eo = e.n >= 0x68 ? rd64(e.p + 0x60) : 0;
     (void)c;
     if (rd32(e.p + 0xc) != 13 || (eo && eo + 4 <= e.n && rd32(e.p + eo))) return 0;
+    if (team_chest(e) && part_variation(e) == 1) return 0;
     msb_name(e, nm, sizeof nm);
     for (unsigned i = 0; i < sizeof SKIP / sizeof *SKIP; i++) if (!strncmp(nm, SKIP[i], strlen(SKIP[i]))) return 0;
     return 1;
@@ -3870,8 +3902,8 @@ static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, 
     buf a = {0}, b = {0}, c = {0};
     int ground = 0, fa = 0, fb = 0, spans = 0, ev = 0;
     msb_pick pg = {aw_named, NULL, "AEG584_904_", {0.0f, 0.0f, 0.0f}, 1, 0.0f, 0};
-    msb_pick pa = {team_part, NULL, NULL, {50.0f, -11.0f, 50.0f}, 1, 45.0f, 1};
-    msb_pick pb = {team_part, NULL, NULL, {-26.049f, -2.07f, -12.543f}, 1, -45.0f, 1};
+    msb_pick pa = {team_part, team_event, &A, {50.0f, -11.0f, 50.0f}, 1, 45.0f, 1};
+    msb_pick pb = {team_part, team_event, &B, {-26.049f, -2.07f, -12.543f}, 1, -45.0f, 1};
     // the bridge spans: m30_30's AEG568_401_2000 (at 0 0 0, not turned) again, at fort A's x -29.1 and z -24 / -60
     static const float SPAN[2][3] = {{12.453f, -11.0f, 53.606f}, {-13.003f, -11.0f, 28.150f}};
     if (ad.p && bd.p && gd.p) a = msb_with_parts(empty, &G, &pg, &ground, &ev);
@@ -3886,8 +3918,9 @@ static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, 
         spans += one;
     }
     // the built tile read back (owner: no mobs): every part an asset (no enemy, dummy enemy, player or collision part),
-    // no event (no generator spot, treasure, spawner) and no region; anything else fails the build
-    int n[8] = {0}, other = 0, enemies = 0;
+    // the events the chests' Treasures and ObjActs only (no generator spot, spawner) and no region; anything else fails
+    // the build. The chests' events are set here (above), in place.
+    int n[8] = {0}, other = 0, enemies = 0, treasures = 0, objacts = 0;
     msb_file T;
     if (c.p && msb_parse(c, &T) && T.nl == 6) {
         for (int i = 0; i < T.nl; i++) n[i] = T.l[i].n;
@@ -3895,12 +3928,27 @@ static buf build_team_tile(const char *game_dir, buf bhd, const char *bdt_path, 
             u32 t = rd32(T.l[5].e[i].p + 0xc);
             other += t != 13, enemies += t == 2 || t == 10;
         }
+        for (int i = 0; i < T.l[1].n; i++) {
+            buf e = T.l[1].e[i];
+            u32 t = rd32(e.p + 0xc);
+            u64 eo = rd64(e.p + 0x18), to = rd64(e.p + 0x20);
+            if (t == 4 && to && to + 0x4c <= e.n) {
+                if (eo && eo + 12 <= e.n) wr32(e.p + eo + 8, 0);
+                wr32(e.p + to + 0x10, TEAM_CHEST_LOT), wr32(e.p + to + 0x38, 0xffffffffu), wr32(e.p + to + 0x44, 0xffffffffu);
+                e.p[to + 0x40] = 1, e.p[to + 0x41] = 1, e.p[to + 0x42] = 0, e.p[to + 0x43] = 1;
+                wr16(e.p + to + 0x48, 0xffff), wr16(e.p + to + 0x4a, 0), treasures++;
+            } else if (t == 7 && to && to + 0x14 <= e.n)
+                wr32(e.p + to + 0x10, TEAM_CHEST_FLAG + (u32)objacts++);
+            else
+                other++;
+        }
     } else if (c.p)
         other = -1;
-    if (c.p && (other || n[1] || n[2])) free(c.p), c.p = NULL;
+    if (c.p && (other || treasures != TEAM_CHESTS || objacts != TEAM_CHESTS || n[2])) free(c.p), c.p = NULL;
     logf_("arena-world: %s (team arena): the ground AEG584_904 (%d), fort A m30_30 (%d parts), fort B m30_00 (%d parts), bridge spans AEG568_401 "
-          "(%d); read back: %d parts (enemy parts %d, other than assets %d), %d models, %d events, %d regions%s", TEAM_TILE, ground, fa, fb, spans, n[5],
-          enemies, other, n[0], n[1], n[2], c.p ? "" : "; FAILED");
+          "(%d); read back: %d parts (enemy parts %d, other than assets / chest events %d), %d models, %d events (chests: %d treasures, lot %u, "
+          "%d ObjActs, flags %u..), %d regions%s", TEAM_TILE, ground, fa, fb, spans, n[5], enemies, other, n[0], n[1], treasures, TEAM_CHEST_LOT, objacts,
+          TEAM_CHEST_FLAG, n[2], c.p ? "" : "; FAILED");
     free(a.p), free(b.p), free(ad.p), free(bd.p), free(gd.p);
     return c;
 }
