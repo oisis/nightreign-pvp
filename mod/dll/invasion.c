@@ -2360,7 +2360,35 @@ static void *result_parts_hook(char *self, void *a2, void *a3, void *a4, void *a
     }
     return r;
 }
+// arena5 (owner: a marked player does not see the mark on himself). The game's mark has no body effect: it is the HUD
+// reticle on the marked part (the lock-on scan 0x1407581c0 lists target points flagged 0x20 by the mark (+0x75; the
+// part +0x76) into the HUD manager's vector [0x143c13c48]+0x2980, {handle, part, position} at 0x140758411, and the HUD
+// update 0x1407db2f0 draws them), but the scan skips the local player's own points (0x1407581f2). ScratchedParts row
+// 100000 marks the player (characterId 0, dummypoly 220). In an Arena our own marked points are added as the scan
+// does, before the HUD update (0x140c3bbf7), so the victim sees the reticle on himself; others see it as in the game.
+static void mark_self_hud(void *fe, float dt, void *cam) {
+    char *me = local_player(), *mgr = *(char **)(g_base + 0x3c13c48), *tpm = *(char **)(g_base + 0x3c13bc8);
+    char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    char *sp = mods && !IsBadReadPtr((char *)mods + 0x198, 8) ? *(char **)((char *)mods + 0x198) : NULL;
+    if (g_arena_world && mgr && tpm && sp && !IsBadReadPtr(sp + 0x10, 8) && *(char **)(sp + 0x10) && !IsBadReadPtr(tpm + 0x10, 8)) {
+        int n = 0;
+        for (char *tp = *(char **)(tpm + 0x10); tp && n < 64 && !IsBadReadPtr(tp, 0x90); tp = *(char **)(tp + 0x88), n++) {
+            if ((tp[0x75] & 0x21) != 0x21 || ((char *(*)(char *))(g_base + 0x7551a0))(tp) != me) continue;
+            char *v = mgr + 0x2980, *e = *(char **)(v + 8), *end = *(char **)(v + 0x10);
+            while (e && e < end && !(*(unsigned long long *)e == *(unsigned long long *)(tp + 0x80) && e[8] == tp[0x76])) e += 0x20;
+            if (e && e < end) continue;
+            _Alignas(16) struct { unsigned long long h; unsigned char part, pad[7]; float pos[4]; } item = {*(unsigned long long *)(tp + 0x80), (unsigned char)tp[0x76], {0}, {0}};
+            memcpy(item.pos, tp, 16);
+            if (end != *(char **)(v + 0x18)) memcpy(end, &item, 0x20), *(char **)(v + 0x10) = end + 0x20;
+            else ((void (*)(char *, char *, void *))(g_base + 0x756540))(v, end, &item);
+            static int told;
+            if (told < 20) told++, mark_log("our own mark (part %u) put on the HUD", (unsigned)(unsigned char)tp[0x76]);
+        }
+    }
+    ((void (*)(void *, float, void *))(g_base + 0x7db2f0))(fe, dt, cam);
+}
 static void diag_teams6_install(void) {
+    hook_call(0xc3bbf7, 0x7db2f0, (void *)mark_self_hud, "mark: our own mark on the HUD (Arena)");
     hook_call(0xa4e691, 0xa5ac30, (void *)result_parts_hook, "result map: the view as built");
     hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
     hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
