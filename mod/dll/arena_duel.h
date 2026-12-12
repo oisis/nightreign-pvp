@@ -281,15 +281,27 @@ static void aw_pouch_read(char *pd, aw_pouch *p) {
         if (row && (row[0x49] & 8)) p->id[s] = h & 0xfffffff, p->n[s] = ((unsigned (*)(char *, int))(g_base + 0x1f5ca0))(inv, idx);
     }
 }
+// A good still in its slot but used (arena2, owner: a death / a round gives everything back): its count is the
+// inventory entry's u32 +8 (0x1401f5ca0 -> 0x1401f6d80(inventory, index) -> 0x140753f00 -> 0x140754040), set back to
+// the count at the Arena entry; a used-up one (slot emptied) is put back whole.
 static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
-    char *gm = *(char **)(g_base + 0x3c131c8), *eid = pd + 0x420, line[400];
+    char *gm = *(char **)(g_base + 0x3c131c8), *eid = pd + 0x420, *inv = *(char **)(eid + 0x98), line[400];
     size_t n = 0;
-    int added = 0;
+    int added = 0, topped = 0;
     line[0] = 0;
     for (int s = 0; gm && s < 18; s++) {
         if (!want->id[s] || !want->n[s]) continue;
         unsigned h = *(unsigned *)(eid + 8 + s * 8);
-        if (h >> 28 == 0xb && (h & 0xfffffff) == want->id[s] && *(int *)(eid + 12 + s * 8) >= 0) continue;  // still there
+        int at = *(int *)(eid + 12 + s * 8);
+        if (h >> 28 == 0xb && (h & 0xfffffff) == want->id[s] && at >= 0) {  // still there: its count back
+            char *e = inv ? ((char *(*)(char *, int))(g_base + 0x1f6d80))(inv, at) : NULL;
+            unsigned have = e && !IsBadWritePtr(e + 8, 4) ? *(unsigned *)(e + 8) : want->n[s];
+            if (have < want->n[s]) {
+                *(unsigned *)(e + 8) = want->n[s], topped++;
+                if (n + 40 < sizeof line) n += snprintf(line + n, sizeof line - n, " slot %d: %u %u -> %u", s, want->id[s], have, want->n[s]);
+            }
+            continue;
+        }
         _Alignas(16) unsigned hd[4] = {0};  // the handle (byte 4 goes to 0x1401f0160, as at 0x1402051ac)
         ((void *(*)(char *, unsigned *, unsigned))(g_base + 0x6a02f0))(gm, hd, want->id[s]);
         int idx = ((int (*)(char *, unsigned *, int, unsigned char, unsigned char, unsigned char))(g_base + 0x1f0160))(pd + 0x1d8, hd, (int)want->n[s],
@@ -299,7 +311,7 @@ static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
         if (n + 32 < sizeof line) n += snprintf(line + n, sizeof line - n, " slot %d: %u x%u (index %d)", s, want->id[s], want->n[s], idx);
     }
     if (added) ((void (*)(char *))(g_base + 0x1f3990))(pd + 0x1d8);
-    logf("arena-world: %s: the pouch's lent goods put back: %d%s", why, added, line);
+    if (added || topped || !strstr(why, "refill")) logf("arena-world: %s: the pouch's lent goods put back: %d, counts back: %d%s", why, added, topped, line);
 }
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     unsigned keep[6] = {0};
@@ -351,6 +363,10 @@ static void aw_enter_reset_hook(void) {
 // Back from an expedition the hub had the class's weapon only (Deck arena7 01:29:29: 5 of 6 slots 110000): the
 // borrowed Sparring Grounds weapons (EquipParamWeapon enableSparringGrounds 1, flag 0) do not come back by themselves.
 static aw_pouch g_aw_hub_pouch;  // the hub's lent goods in the quick slots at the Arena entry
+static void aw_pouch_refill(const char *why) {  // a round start / a revive: the goods as at the Arena entry
+    char *pd = aw_pd();
+    if (pd && g_arena_world) aw_pouch_put(pd, &g_aw_hub_pouch, why);
+}
 static void aw_hub_snapshot(void) {
     char *pd = aw_pd();
     g_aw_hub_kept = pd != NULL, g_aw_hub_restore = 0;
@@ -407,6 +423,7 @@ static void aw_round_start(char *me, int first) {
     aw_put(me, s, g_aw_role == 2 ? "round start: the south spot" : "round start: the north spot");
     arena_refill(me);
     ((void (*)(void))(g_base + 0x60ad60))();  // the flasks filled, as a church does
+    aw_pouch_refill("round start: refill");
     aw_level15("arena-world duel: level 15 at the round start");
     g_awd = AWD_COUNT, g_awd_cd = 0, g_awd_at = (GetTickCount() + (first ? 500 : 2500)) | 1;
     logf("arena-world duel: round %d: on the spot, HP and flasks full; the countdown in %d ms", g_awd_lost + g_awd_won + 1, first ? 500 : 2500);

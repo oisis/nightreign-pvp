@@ -32,6 +32,8 @@ static int aw_duel_fell(char *me);   // arena_duel.h: 1 = off the island in a du
 static void aw_duel_left(void);      // arena_duel.h: the island expedition is over for this machine
 static void aw_level15(const char *why);
 static void aw_hub_restore_frame(void);  // arena_duel.h: the hub's loadout back after the Arena
+static void aw_pouch_refill(const char *why);  // arena_duel.h: the lent goods as at the Arena entry
+static void arena_refill(char *me);           // hub_arena.h: HP and FP full
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
@@ -175,7 +177,8 @@ static void arena_world_frame(int in_exped) {
         if (g_aw_over) return;  // the 3rd death: no revive, the game over
         if (hp > 0)
             logf("arena-world: alive again (revive %d, %.1f s after the death): block %08x, arena-tile local %.1f %.1f %.1f, HP %d: back on the plate", ++revives,
-                 (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0;
+                 (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0,
+            arena_refill(me), ((void (*)(void))(g_base + 0x60ad60))(), aw_pouch_refill("the revive: refill");  // arena2: as at the entry
         else return;
     } else if (hp == 0) {
         g_aw_state = 4, g_aw_dead = GetTickCount();

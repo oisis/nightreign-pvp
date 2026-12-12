@@ -162,6 +162,7 @@ static void at_round_start(char *me, int first) {
     at_place(me, s, g_at_slot < g_at ? "team arena round start: fort A" : "team arena round start: fort B");
     arena_refill(me);
     ((void (*)(void))(g_base + 0x60ad60))();  // the flasks filled, as a church does
+    aw_pouch_refill("team round start: refill");
     aw_level15("team arena: level 15 at the round start");
     g_at_st = AT_COUNT, g_at_cd = 0, g_at_at = (GetTickCount() + (first ? 500 : 2500)) | 1;
     logf("team arena: round %d: slot %d on its spot, HP and flasks full; the countdown in %d ms", g_at_won + g_at_lost + 1, g_at_slot, first ? 500 : 2500);
