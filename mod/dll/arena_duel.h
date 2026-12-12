@@ -185,6 +185,12 @@ static const unsigned AW_GOLD_IDS[] = {2140000,  3090000,  3100000,  3140000,  3
                                        70214000, 70315000, 70902000, 71115000, 71504000, 71609000, 72305000};
 #define AW_GOLD_COUNT (sizeof AW_GOLD_IDS / sizeof *AW_GOLD_IDS)
 static char *g_aw_gold_rows[AW_GOLD_COUNT];  // rows set to purple (NULL: not changed)
+// arena4 (owner: the frame went purple, the damage stayed gold): the base attack too, x 100 / 114 (GOLD_PVP_PCT's
+// purple -> gold step) while in an Arena: physical, magic, fire, lightning (+0xc8..+0xce, u16) and holy (+0x18c),
+// checked against the regulation's rows (4050000: 117 61 0 0). The shown AR and every hit (PvE too) follow; the PvP
+// cut no longer applies to these rows there (gold_hit). Back with the rarity.
+static const unsigned short AW_GOLD_ATK[5] = {0xc8, 0xca, 0xcc, 0xce, 0x18c};
+static unsigned short g_aw_gold_atk[AW_GOLD_COUNT][5];
 static int aw_gold_purpled(const char *row) {
     for (unsigned i = 0; row && i < AW_GOLD_COUNT; i++)
         if (g_aw_gold_rows[i] == row) return 1;
@@ -195,11 +201,20 @@ static void aw_gold_purple(int on, const char *why) {
     for (unsigned i = 0; i < AW_GOLD_COUNT; i++) {
         char *row = on ? aw_weapon_row(AW_GOLD_IDS[i], NULL) : g_aw_gold_rows[i];
         if (!row || IsBadWritePtr(row + 0x240, 1)) continue;
-        if (on && (unsigned char)row[0x240] == 3) row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
-        if (!on && (unsigned char)row[0x240] == 2) row[0x240] = 3, n++;
+        if (on && (unsigned char)row[0x240] == 3) {
+            row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
+            for (int k = 0; k < 5; k++) {
+                unsigned short *a = (unsigned short *)(row + AW_GOLD_ATK[k]);
+                g_aw_gold_atk[i][k] = *a, *a = (unsigned short)((*a * 100 + 57) / 114);
+            }
+        }
+        if (!on && (unsigned char)row[0x240] == 2) {
+            row[0x240] = 3, n++;
+            for (int k = 0; k < 5; k++) *(unsigned short *)(row + AW_GOLD_ATK[k]) = g_aw_gold_atk[i][k];
+        }
         if (!on) g_aw_gold_rows[i] = NULL;
     }
-    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "shown purple (rarity 3 -> 2)" : "gold again (rarity 2 -> 3)");
+    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "purple (rarity 3 -> 2, base attack x 100 / 114)" : "gold again (rarity 2 -> 3, base attack back)");
 }
 // refresh 0: in a map load (no live character); 1: a reset / round; 2: the check every second (arena4, owner: weapons
 // from the chests too), logged only when it changes a level

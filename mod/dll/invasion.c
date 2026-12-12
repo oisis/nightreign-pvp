@@ -1869,7 +1869,8 @@ static int aw_gold_purpled(const char *row);
 static int gold_hit(char *hit, int kind, int id, int *weapon) {
     *weapon = *(int *)(hit + 0x190);
     char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
-    if (row && ((unsigned char)row[0x240] == 3 || aw_gold_purpled(row))) return 1;  // gold, or gold shown purple in the Arena
+    if (row && aw_gold_purpled(row)) return 0;  // the Arena: its base attack is already purple (aw_gold_purple), every hit
+    if (row && (unsigned char)row[0x240] == 3) return 1;
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
     return 0;
