@@ -731,6 +731,9 @@ static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hol
 static int g_arena, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
+static int g_aw_down;  // arena5: our local player is down because it is out of a round (arena_duel.h aw_go_down): no way up but ours
+static int g_aw_result;
+static void arena_floor_hit(char *me);  // arena_team.h: a hit stopped at HP 1 in an Arena  // the last expedition was an Arena (set when it is left, cleared at the next start request): the result screen
 // arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
 // it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
 // Kept apart from g_arena_role, which steers the hub Arena's hub-host / hub-join paths.
@@ -1526,6 +1529,10 @@ static int finish_wanted(char *chr, char **by) {
 }
 static void finish_revive_hook(char *chr, char state, float t) {
     char *by;
+    if (g_arena_world) {  // arena5: the Arena's sides carry our effect; the invasion's finish rules are not for it
+        ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
+        return;
+    }
     int why = state == 2 ? finish_wanted(chr, &by) : 0;
     if (!why) {
         ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
@@ -1540,7 +1547,7 @@ static void finish_revive_hook(char *chr, char state, float t) {
     *(float *)(chr + 0x718) = 0;
 }
 static void finish_event_hook(void *msg, char *chr, unsigned long long kind, unsigned long long arg) {
-    if (chr && chr == g_finish_chr && g_finish_tick && (unsigned char)kind == 2) return;
+    if (!g_arena_world && chr && chr == g_finish_chr && g_finish_tick && (unsigned char)kind == 2) return;
     ((void (*)(void *, char *, unsigned long long, unsigned long long))(g_base + 0x4f2d50))(msg, chr, kind, arg);
 }
 // Every 250 ms while our local player is down (this thread, reads only): the fields above.
@@ -1685,6 +1692,7 @@ static int finish_side_ok(char *chr) {  // a down of this local character counts
 static int chr_hp(char *c);
 static void finish_down_hook(char *chr, char state, float t) {
     ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
+    if (g_arena_world) return;  // arena5: the down is ours there (aw_go_down)
     if (state == 1 && chr && chr == local_player() && !IsBadReadPtr(chr, 0x740))  // teams6 diagnostics: HP and noDead at the down
         logf("diag hp: we go down: HP %d, state %u, noDead %d, arena %d", chr_hp(chr), (unsigned char)chr[0x710], speffect_on(chr, 90071614), g_arena_world);
     if (state != 1 || chr != local_player() || IsBadReadPtr(chr, 0x740) || chr[0x710] != 1) return;
@@ -1725,6 +1733,10 @@ static void finish_down_hook(char *chr, char state, float t) {
          "(count decay every %.0f s out of the down)", count, was, *(float *)(chr + 0x714), timer_was, gscp_u16(0x2ca));
 }
 static void finish_hit_hook(char *chr, char *attacker, char *hit) {
+    if (g_arena_world) {  // arena5: no hit lowers the gauge of our player down out of a round (no revive); else the game's
+        if (!(g_aw_down && chr && chr == local_player())) ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
+        return;
+    }
     float before = chr && !IsBadReadPtr(chr, 0x740) ? *(float *)(chr + 0x714) : -1;
     ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
     // revive-hits (test setting): 0x66dec0 lowers the gauge by the attack's rescue amount (hit +0x150, times
@@ -1857,7 +1869,7 @@ static void chr_desc(char *c, char *out, size_t n) {
 #define GOLD_PVP_PCT 88  // 100 / 1.14
 // The hit's damage is taken off HP inside the receive (0x43be60 at 0x43bfde: arena_hp_floor); +0x280 is not final when
 // the receive starts (it is worked out in 0x43d260), so the gold hit is marked here and scaled there.
-static struct { int on, kind, id, weapon; } g_gold_hit;
+static struct { int on, kind, id, weapon, pm; } g_gold_hit;  // pm: the factor in per mille
 static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 300310906}, {300314900, 300317916}, {300405900, 300405921},
                                             {300408900, 300408911}, {300710900, 300710905}, {300810900, 300810911}, {300900200, 300900222},
                                             {301115900, 301115915}, {301202900, 301202901}, {301504900, 301511900}, {301711900, 301711945},
@@ -1866,10 +1878,59 @@ static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 
 static int aw_weapon_valid(unsigned id);
 static char *aw_weapon_row(unsigned id, int *reinforced);
 static int aw_gold_purpled(const char *row);
-static int gold_hit(char *hit, int kind, int id, int *weapon) {
-    *weapon = *(int *)(hit + 0x190);
+static int aw_gold_on(void);
+static unsigned aw_gold_fbase(int weapon);  // the row's base factor in per mille (1000: not a gold row)
+// arena6 (owner: gold still too strong after arena4): in an Arena the weapon's own hits are cut in its row (aw_gold_purple:
+// per-weapon base factor, the flat skill part's reinforce rate 1.8 -> 1.5), so no x 0.88 there; its skill rows get a
+// per-row factor (GOLD_SKILL_PM: the median of the weapon type's generic skills' strongest row against the row's own
+// effective %, the flat part counted as % of the median purple's AR at level 15). Kind 3: logged only.
+static const struct { unsigned lo, hi; unsigned short pm; } GOLD_SKILL_PM[] = {
+    {300214906, 300214907, 802},  // Sword of Night and Flame
+    {300214908, 300214908, 670},  // Sword of Night and Flame
+    {300214925, 300214926, 162},  // Sword of Night and Flame
+    {300314902, 300314904, 284},  // Blasphemous Blade
+    {300314905, 300314905, 967},  // Blasphemous Blade
+    {300317900, 300317900, 580},  // Golden Order Greatsword
+    {300317906, 300317911, 387},  // Golden Order Greatsword
+    {300405910, 300405915, 444},  // Starscourge Greatsword
+    {300405920, 300405921, 688},  // Starscourge Greatsword
+    {300710901, 300710901, 675},  // Eclipse Shotel
+    {301115910, 301115910, 514},  // Marika's Hammer
+    {301115915, 301115915, 867},  // Marika's Hammer
+    {301202900, 301202900, 342},  // Devourer's Scepter
+    {301504925, 301504925, 658},  // Axe of Godrick
+    {302006904, 302006904, 894},  // Giant's Red Braid
+    {302106900, 302106900, 652},  // Grafted Dragon
+    {302106902, 302106902, 163},  // Grafted Dragon
+    {302106903, 302106906, 752},  // Grafted Dragon
+    {302106910, 302106910, 978},  // Grafted Dragon
+    {302305900, 302305900, 928},  // Axe of Godfrey
+    {302305908, 302305908, 619},  // Axe of Godfrey
+    {302305938, 302305938, 684},  // Axe of Godfrey
+    {302305940, 302305940, 788},  // Axe of Godfrey
+    {303400000, 303400000, 435},  // Bolt of Gransax
+    {303400001, 303400001, 343},  // Bolt of Gransax
+    {303400605, 303400605, 688},  // Ruins Greatsword
+    {303400900, 303400900, 786},  // Bastard's Stars
+    {303401200, 303401200, 541},  // Dragon King's Cragblade
+    {303401202, 303401202, 718},  // Dragon King's Cragblade
+};
+static unsigned gold_skill_pm(int id) {
+    for (unsigned i = 0; i < sizeof GOLD_SKILL_PM / sizeof *GOLD_SKILL_PM; i++)
+        if ((unsigned)id >= GOLD_SKILL_PM[i].lo && (unsigned)id <= GOLD_SKILL_PM[i].hi) return GOLD_SKILL_PM[i].pm;
+    return 1000;
+}
+static int gold_hit(char *hit, int kind, int id, int *weapon, int *pm) {
+    *weapon = *(int *)(hit + 0x190), *pm = GOLD_PVP_PCT * 10;
     char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
-    if (row && aw_gold_purpled(row)) return 0;  // the Arena: its base attack is already purple (aw_gold_purple), every hit
+    if (aw_gold_on()) {
+        unsigned s = kind == 1 ? gold_skill_pm(id) : 1000;
+        if (s < 1000) return *pm = (int)s, 2;
+        int gold_skill = 0;
+        for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
+            gold_skill |= (unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1];
+        return (row && aw_gold_purpled(row)) || gold_skill ? (*pm = 1000, 3) : 0;
+    }
     if (row && (unsigned char)row[0x240] == 3) return 1;
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
@@ -1928,8 +1989,8 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int n = g_settings[S_ULT_PVP], d0 = pvp ? *(int *)(hit + 0x280) : 0, hp0 = pvp ? chr_hp(victim) : 0;
     float f0 = pvp ? *(float *)(hit + 0x144) : 0;
     if (ult && n > 0 && n != 100) *(int *)(hit + 0x280) = (int)((long long)d0 * n / 100), *(float *)(hit + 0x144) = f0 * (float)n / 100.0f;
-    int weapon = -1, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon) : 0;
-    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon;  // arena_hp_floor scales the HP change
+    int weapon = -1, pm = 1000, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon, &pm) : 0;
+    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon, g_gold_hit.pm = pm;  // arena_hp_floor scales the HP change
     int dk = hit && victim && att && att != victim ? *(int *)(hit + 0x44) : -1, did = dk >= 0 ? *(int *)(hit + 0x40) : -1;
     const char *dkind = dk >= 0 && (chr_is_player(att) || companion_npc(att)) ? skill_row_kind(dk, did, att) : NULL;
     int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
@@ -2248,7 +2309,15 @@ static char *mark_find_hook(void *wcm, unsigned *handle) {
 // the Arena's noDead (every Arena and the hub duel), a hit that would take HP below 1 takes it to 1: the round is lost
 // at HP 1 at once (the duel / team check), no death, no revive.
 static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, unsigned long long b, float c, float e, unsigned long long f) {
-    if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
+    if (g_gold_hit.on && d < 0 && aw_gold_on()) {  // arena6: in an Arena, every hit logged (the first 80)
+        static int lines;
+        int d0 = d;
+        d = (int)((long long)d * g_gold_hit.pm / 1000);
+        if (lines < 80)
+            lines++, logf("gold arena: weapon %d, AtkParam %d (%s): damage %d -> %d (x %u / 1000 here; the row's AR already x %u / 1000, so about %d "
+                          "before both)", g_gold_hit.weapon, g_gold_hit.id, g_gold_hit.kind == 2 ? "a gold skill row" : "the gold weapon or its skill", -d0, -d,
+                          (unsigned)g_gold_hit.pm, aw_gold_fbase(g_gold_hit.weapon), (int)(-d0 * 1000LL / aw_gold_fbase(g_gold_hit.weapon)));
+    } else if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
         int d0 = d;
         d = (int)((long long)d * GOLD_PVP_PCT / 100);
         static unsigned seen[200];
@@ -2262,14 +2331,17 @@ static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, u
     }
     char *me = local_player();
     char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    int floored = 0;
     if (d < 0 && m && mods && !IsBadReadPtr(mods, 8) && *mods == m && !IsBadReadPtr(m + 0x140, 4) && *(int *)(m + 0x140) > 0 &&
         *(int *)(m + 0x140) + d < 1 && speffect_on(me, 90071614)) {  // ARENA_NODEAD
         static int lines;
         if (lines++ < 100) logf("arena: HP floor: a hit of %d on HP %d stops at 1", -d, *(int *)(m + 0x140));
-        d = 1 - *(int *)(m + 0x140);
+        d = 1 - *(int *)(m + 0x140), floored = 1;
     }
     typedef unsigned long long (*hp_add)(char *, int, unsigned long long, unsigned long long, float, float, unsigned long long);
-    return ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+    unsigned long long r = ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+    if (floored) arena_floor_hit(me);  // arena5: out at once (a flask before the round's next check missed it, 0.5.4 19:27:02)
+    return r;
 }
 // teams7 diagnostics (no behaviour change; owner: the Executor's gauge does not fill in the Arena): the only gain from a
 // hit, in the hit calculation 0x43d260 at 0x43e2e6: 0x14048bb90(art gauge [[attacker+0x1b8]+0x148], amount from
@@ -2324,10 +2396,12 @@ static void at_chests_install(void);  // arena_team.h: the forts' chests (lock, 
 // round the arena (L0 frame px = (gx - 41) 256 + 128 + x, (40 - gz) 256 + 128 - z for tile 42_39), so the constructor's
 // centring and the cursor / scroll clamps keep the view on it; the zoom goes in. Both calls are the Result
 // constructor's own (the map screen and the compass build theirs elsewhere); the model is set up anew for each result.
+// arena5 (owner, 0.5.3: not zoomed): g_arena_world is cleared as the expedition ends, before the result screen is
+// built, so the hooks never acted; they go by g_aw_result now, and the view as built is logged (0x140a4e691).
 #define RESULT_ARENA_R    100.0f
 #define RESULT_ARENA_ZOOM 2.0f
 static void *result_zoom_hook(char *ctl, void *elem, char *model) {
-    if (g_arena_world && model) {
+    if ((g_aw_result || g_arena_world) && model) {
         float mn = *(float *)(model + 0x1b4), mx = *(float *)(model + 0x1b8), z = RESULT_ARENA_ZOOM;
         if (mx > mn) {
             z = z < mn ? mn : z > mx ? mx : z;
@@ -2339,7 +2413,7 @@ static void *result_zoom_hook(char *ctl, void *elem, char *model) {
 }
 static void *result_view_hook(char *view, void *lay, float *rect, char *model, void *zc, unsigned type) {
     void *r = ((void *(*)(char *, void *, float *, char *, void *, unsigned))(g_base + 0xacfab0))(view, lay, rect, model, zc, type);
-    if (g_arena_world && view) {
+    if ((g_aw_result || g_arena_world) && view) {
         float ax = g_at ? 402.0f : 286.0f, ay = g_at ? 364.0f : 286.0f, *b = (float *)(view + 0x268), *m = (float *)(view + 0x258);
         logf("result map: bounds %.0f %.0f %.0f %.0f -> round the %s (%.0f, %.0f) (mask %.0f %.0f %.0f %.0f)", b[0], b[1], b[2], b[3],
              g_at ? "Team Arena" : "island", ax, ay, m[0], m[1], m[2], m[3]);
@@ -2347,7 +2421,46 @@ static void *result_view_hook(char *view, void *lay, float *rect, char *model, v
     }
     return r;
 }
+static void *result_parts_hook(char *self, void *a2, void *a3, void *a4, void *a5, void *a6, void *a7, void *a8, void *a9) {
+    void *r = ((void *(*)(char *, void *, void *, void *, void *, void *, void *, void *, void *))(g_base + 0xa5ac30))(self, a2, a3, a4, a5, a6, a7, a8, a9);
+    if ((g_aw_result || g_arena_world) && self && !IsBadReadPtr(self + 0x1550, 0x298)) {
+        char *v = self + 0x1550;
+        logf("result map: built: view offset %.1f %.1f, zoom %.3f, bounds %.0f %.0f %.0f %.0f, cursor %.1f %.1f", *(float *)(v + 0x28c), *(float *)(v + 0x290),
+             *(float *)(v + 0x294), *(float *)(v + 0x268), *(float *)(v + 0x26c), *(float *)(v + 0x270), *(float *)(v + 0x274), *(float *)(self + 0x1980),
+             *(float *)(self + 0x1988));
+    }
+    return r;
+}
+// arena5 (owner: a marked player does not see the mark on himself). The game's mark has no body effect: it is the HUD
+// reticle on the marked part (the lock-on scan 0x1407581c0 lists target points flagged 0x20 by the mark (+0x75; the
+// part +0x76) into the HUD manager's vector [0x143c13c48]+0x2980, {handle, part, position} at 0x140758411, and the HUD
+// update 0x1407db2f0 draws them), but the scan skips the local player's own points (0x1407581f2). ScratchedParts row
+// 100000 marks the player (characterId 0, dummypoly 220). In an Arena our own marked points are added as the scan
+// does, before the HUD update (0x140c3bbf7), so the victim sees the reticle on himself; others see it as in the game.
+static void mark_self_hud(void *fe, float dt, void *cam) {
+    char *me = local_player(), *mgr = *(char **)(g_base + 0x3c13c48), *tpm = *(char **)(g_base + 0x3c13bc8);
+    char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    char *sp = mods && !IsBadReadPtr((char *)mods + 0x198, 8) ? *(char **)((char *)mods + 0x198) : NULL;
+    if (g_arena_world && mgr && tpm && sp && !IsBadReadPtr(sp + 0x10, 8) && *(char **)(sp + 0x10) && !IsBadReadPtr(tpm + 0x10, 8)) {
+        int n = 0;
+        for (char *tp = *(char **)(tpm + 0x10); tp && n < 64 && !IsBadReadPtr(tp, 0x90); tp = *(char **)(tp + 0x88), n++) {
+            if ((tp[0x75] & 0x21) != 0x21 || ((char *(*)(char *))(g_base + 0x7551a0))(tp) != me) continue;
+            char *v = mgr + 0x2980, *e = *(char **)(v + 8), *end = *(char **)(v + 0x10);
+            while (e && e < end && !(*(unsigned long long *)e == *(unsigned long long *)(tp + 0x80) && e[8] == tp[0x76])) e += 0x20;
+            if (e && e < end) continue;
+            _Alignas(16) struct { unsigned long long h; unsigned char part, pad[7]; float pos[4]; } item = {*(unsigned long long *)(tp + 0x80), (unsigned char)tp[0x76], {0}, {0}};
+            memcpy(item.pos, tp, 16);
+            if (end != *(char **)(v + 0x18)) memcpy(end, &item, 0x20), *(char **)(v + 0x10) = end + 0x20;
+            else ((void (*)(char *, char *, void *))(g_base + 0x756540))(v, end, &item);
+            static int told;
+            if (told < 20) told++, mark_log("our own mark (part %u) put on the HUD", (unsigned)(unsigned char)tp[0x76]);
+        }
+    }
+    ((void (*)(void *, float, void *))(g_base + 0x7db2f0))(fe, dt, cam);
+}
 static void diag_teams6_install(void) {
+    hook_call(0xc3bbf7, 0x7db2f0, (void *)mark_self_hud, "mark: our own mark on the HUD (Arena)");
+    hook_call(0xa4e691, 0xa5ac30, (void *)result_parts_hook, "result map: the view as built");
     hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
     hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
     at_chests_install();
@@ -2365,6 +2478,10 @@ static void diag_teams6_install(void) {
     hook_call(0x5205c6, 0x519140, (void *)mark_find_hook, "diag mark: packet 0x7d character");
 }
 static void gauge_nohit_hook(char *chr, char *attacker, char *hit) {
+    if (g_arena_world) {
+        if (!(g_aw_down && chr && chr == local_player())) ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
+        return;
+    }
     float before = chr && !IsBadReadPtr(chr, 0x740) ? *(float *)(chr + 0x714) : -1;
     ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
     logf("finish test: gauge call (0x44c6ac, no attacker): %s character, gauge %.1f -> %.1f", chr == local_player() ? "local" : "remote",
@@ -8213,6 +8330,7 @@ static void lone_down_frame(void) {
     static char *final_left;
     static unsigned area;
     static int mp_at_load;
+    if (g_arena_world) return;  // arena5: the Arena's downs are ours (aw_down_frame)
     char *me = local_player(), *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
     int others = sm ? (int)((*(char **)(sm + SM_PLAYERS_BEGIN + 8) - *(char **)(sm + SM_PLAYERS_BEGIN)) / SM_PLAYER_SIZE) - 1 : 0;
     int ok = me && !IsBadReadPtr(me, 0x740);
@@ -8445,7 +8563,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, team = arena ? g_arena_type : 0,
         ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
-    g_arena_world = arena;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
+    g_arena_world = arena, g_aw_result = 0;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
     if (choice == 1 || g_arena_world) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;

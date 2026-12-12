@@ -38,6 +38,7 @@ static void arena_fade(float ratio, float time, int freeze, const char *why);  /
 static void aw_weapons_tier(char *pd, int refresh);                             // arena_duel.h
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
+static int g_aw_floor;  // arena5: a hit stopped at HP 1 (arena_floor_hit): out, as a death, whatever HP is read later
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
 static unsigned aw_block(void) {  // the arena tile as the map laid it out (flag manager's tile list +0x118), else ARENA_BLOCK
     char *man = *(char **)(g_base + 0x3c115a8);
@@ -188,7 +189,7 @@ static void arena_world_frame(int in_exped) {
                  (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0,
             arena_refill(me), ((void (*)(void))(g_base + 0x60ad60))(), aw_pouch_refill("the revive: refill");  // arena2: as at the entry
         else return;
-    } else if (hp == 0) {
+    } else if (hp == 0 && !g_aw_down) {  // arena5: down out of a round is not a death (aw_down_frame)
         g_aw_state = 4, g_aw_dead = GetTickCount();
         logf("arena-world: DEAD (HP 0), block %08x, arena-tile local %s%.1f %.1f %.1f", at, have ? "" : "(none) ", l[0], l[1], l[2]);
         return;
