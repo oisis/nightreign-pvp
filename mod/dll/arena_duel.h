@@ -377,9 +377,6 @@ static void aw_hub_snapshot(void) {
 }
 static void aw_hub_restore_frame(void) {  // every frame out of the island (arena_world_frame)
     static DWORD since;
-    int purple = 0;
-    for (unsigned i = 0; i < AW_GOLD_COUNT; i++) purple |= g_aw_gold_rows[i] != NULL;
-    if (purple && hub_here() == 1) aw_gold_purple(0, "back in the Roundtable Hold");
     if (!g_aw_hub_restore || hub_here() != 1) return (void)(since = 0);
     if (!since) since = GetTickCount() | 1;
     char *pd = aw_pd();
@@ -595,6 +592,9 @@ static void aw_duel_left(void) {  // the island expedition is over for this mach
     if (g_at) at_left();
     if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
     g_aw_hub_restore = g_aw_hub_kept;
+    // arena2 Deck 17:43:15: reverted on "in the hub" the rows went gold again between the start's reset and the map
+    // load (the hub is still the loaded world then), so the Arena showed gold: back only once the island is left.
+    aw_gold_purple(0, "the island left");
     if (g_aw_role != 2) g_level_set = 0;  // the host's own level: the next start's loadout reset sets it anew (a joiner's: join_over)
     logf("arena-world duel: left the island (role %d, duel state %d, rounds won %d, lost %d)", g_aw_role, g_awd, g_awd_won, g_awd_lost);
     g_aw_role = 0, g_aw_entry = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;
