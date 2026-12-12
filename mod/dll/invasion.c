@@ -7668,6 +7668,8 @@ static void host_expedition(int step) {
 #include "overlay.h"
 #include "capacity.h"
 #include "day_flow.h"
+static void at_reset(void);        // arena_team.h: one Team Arena match's state
+static void aw_entry_reset(void);  // arena_duel.h: the waits of a new Arena world
 #include "arena_world.h"
 #include "aow_shop.h"
 #include "voice.h"

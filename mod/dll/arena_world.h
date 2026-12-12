@@ -147,6 +147,7 @@ static void arena_world_frame(int in_exped) {
     }
     if (!g_arena_world) return;
     if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, g_aw_deaths = g_aw_over = g_aw_died = 0, g_aw_entry = 0,
+              aw_entry_reset(),  // arena2: every entry its own wait (a stale start ended one)
               logf("arena-world: in the Arena world (role %s), arena block %08x", g_aw_role == 1 ? "host" : g_aw_role == 2 ? "joiner" : "none", aw_block());
     aw_clock_hold();
     char *me = local_player();

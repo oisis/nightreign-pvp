@@ -267,7 +267,9 @@ static int at_wait(char *me, DWORD now, int alive) {
     }
     if (g_aw_role == 1 && (int)(now - g_at_wait0) > (int)g_at_wait_ms) {
         notice(11);  // "Arena search cancelled"
-        at_end("not all four players came");
+        char why[48];
+        snprintf(why, sizeof why, "not all %d players came", 2 * (g_at > 0 ? g_at : 1));
+        at_end(why);
     } else if (notices_idle())
         notice(10);  // "Searching for an opponent..."
     return 0;
@@ -373,10 +375,17 @@ static int at_frame(char *me) {
     }
     return 0;
 }
+// arena2 (Deck 17:09-17:12: a second Team Arena entry kept the first one's wait start, 600 s from 17:02:12): one match's
+// state, cleared when the island is left, when the Arena is called off (aw_cancel) and when a new Arena world begins.
+static void at_reset(void) {
+    g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = g_at_cd = g_at_fell = g_at_won = g_at_lost = g_at_final = 0;
+    g_at_seen = g_at_gone = g_at_wait0 = g_at_at = g_at_next = g_at_check = 0, g_at_teams[0] = g_at_game[0] = 0;
+    g_at_fade_at = g_at_move_at = g_at_bench_at = 0;
+    memcpy(g_at_res, "...", 4);
+}
 static void at_left(void) {  // the island is left (aw_duel_left)
     if (g_aw_role == 2 && g_at_st >= AT_COUNT && g_at_st <= AT_ROUND_OVER) notice(12), logf("team arena: the host's world is gone mid-match");
     logf("team arena: left the island (role %d, slot %d, state %d, rounds won %d, lost %d)", g_aw_role, g_at_slot, g_at_st, g_at_won, g_at_lost);
     at_relation(0);
-    g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = 0, g_at_seen = g_at_gone = g_at_wait0 = 0, g_at_teams[0] = g_at_game[0] = 0;
-    g_at_fade_at = g_at_move_at = g_at_bench_at = 0;
+    at_reset();
 }

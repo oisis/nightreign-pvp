@@ -40,6 +40,7 @@ static int g_aw_hub_kept, g_aw_hub_restore;  // taken; to be equipped again once
 static void aw_hub_snapshot(void);
 
 // --- Entry ------------------------------------------------------------------------------------------------------------
+static void aw_entry_reset(void) { g_awd_wait0 = g_awd_seen = g_awd_gone = 0, at_reset(); }
 static void aw_cancel(const char *why, int shown) {
     logf("arena-world: the Arena is called off (%s): role %d, entry %d, search %d, join %d", why, g_aw_role, g_aw_entry, g_searching, g_join);
     g_aw_entry = 0;
@@ -50,6 +51,7 @@ static void aw_cancel(const char *why, int shown) {
     if (g_aw_role == 1) g_level_set = 0;  // a host's level: the next start sets it anew
     g_aw_hub_restore = g_aw_hub_kept;     // no change in the hub: nothing to equip
     g_aw_role = 0, g_arena_world = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;
+    at_reset();
     clear_notices();
     if (shown) notice(11);
 }
