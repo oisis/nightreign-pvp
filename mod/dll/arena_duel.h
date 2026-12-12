@@ -40,7 +40,7 @@ static int g_aw_hub_kept, g_aw_hub_restore;  // taken; to be equipped again once
 static void aw_hub_snapshot(void);
 
 // --- Entry ------------------------------------------------------------------------------------------------------------
-static void aw_entry_reset(void) { g_awd_wait0 = g_awd_seen = g_awd_gone = 0, at_reset(); }
+static void aw_entry_reset(void) { g_awd_wait0 = g_awd_seen = g_awd_gone = 0, g_aw_down = 0, at_reset(); }
 static void aw_cancel(const char *why, int shown) {
     logf("arena-world: the Arena is called off (%s): role %d, entry %d, search %d, join %d", why, g_aw_role, g_aw_entry, g_searching, g_join);
     g_aw_entry = 0;
@@ -503,6 +503,54 @@ static void aw_hold_hp(char *me) {  // HP at its maximum (the countdown, between
     if (pd && m && *m && !IsBadReadPtr(*m + 0x140, 4) && *(int *)(*m + 0x140) > 0 && *(int *)(*m + 0x140) < *(int *)(pd + 0x18))
         *(int *)(*m + 0x140) = *(int *)(pd + 0x18);
 }
+// arena5 (owner: out of a round he kept standing and attacking for 5 s at HP 1): out = the game's down, with no way up
+// until our end of it. The down is the behaviour script's (c0000.hks ExecNearDeath, from every state's passive action):
+// HP 0 with no direct death, i.e. not [[chr+0x1b8]]+0x189 bit 2, the debug bytes 0x143c0f2fb / 0x143c0f2f4, SpEffects
+// 102130 / 102145, and the multiplayer context (GameDataMan +0xdc 2) or a play mode +0xd8 other than 0, 2, 3; then
+// 0x140674eb0 sets state 1 (0x14066f3b0) and sends the down event to the others. noDead held HP at 1, so it goes and
+// HP is set to 0. While down: no attack (the down states have none), every gauge hit skipped (finish_hit_hook,
+// gauge_nohit_hook), the bleed-out timer +0x718 held. After AW_FADE_MS (under the round's fade / the bench move) the
+// gauge goes to 0 with the hit grace +0x71c (as 0x66dec0 does when hits empty it): the game's own stand-up (HP half,
+// event 2) and our bench / round start after it. Not down 3 s later: the bleed-out (timer 0) ends it as a death.
+static DWORD g_aw_down_at, g_aw_down_end;
+static int g_aw_down_state;  // 1 waiting for the down, 2 down seen, 3 stand-up asked, 4 the bleed-out asked
+static void aw_go_down(char *me, const char *who) {
+    char **m = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL, *d = m && !IsBadReadPtr(m, 8) ? *m : NULL;
+    char *gdm = *(char **)(g_base + 0x3c078d0);
+    int ctx = gdm && !IsBadReadPtr(gdm + 0xd8, 8) ? (unsigned char)gdm[0xdc] : -1, mode = ctx >= 0 ? (unsigned char)gdm[0xd8] : -1;
+    int ok = d && !IsBadReadPtr(d + 0x140, 0x50) && !(d[0x189] & 4) && !*(char *)(g_base + 0x3c0f2fb) && !*(char *)(g_base + 0x3c0f2f4) &&
+             !speffect_on(me, 102130) && !speffect_on(me, 102145) && (ctx == 2 || (mode != 0 && mode != 2 && mode != 3));
+    logf("%s: down (out of the round): %s (HP %d, context %d, play mode %d, +0x189 %02x, 102130 %d, 102145 %d)", who,
+         ok ? "noDead off, HP 0: the game's down" : "the game would not down him here: held at HP 1 as before", d ? *(int *)(d + 0x140) : -1, ctx, mode,
+         d ? (unsigned char)d[0x189] : 0, speffect_on(me, 102130), speffect_on(me, 102145));
+    if (!ok) return;
+    arena_rem(me, ARENA_NODEAD);
+    *(int *)(d + 0x140) = 0;
+    g_aw_down = 1, g_aw_down_state = 1, g_aw_down_at = GetTickCount(), g_aw_down_end = (g_aw_down_at + AW_FADE_MS) | 1;
+}
+static void aw_down_frame(char *me) {
+    if (!g_aw_down || !me || IsBadReadPtr(me, 0x740)) return;
+    DWORD now = GetTickCount();
+    int st = (unsigned char)me[0x710], hp = df_hp(me);
+    if (st != 1) {
+        if (hp > 0 && (g_aw_down_state >= 2 || now - g_aw_down_at > 3000)) {
+            logf("arena down: up again after %.1f s (state %d, HP %d)%s", (now - g_aw_down_at) / 1000.0, st, hp, g_aw_down_state == 1 ? ": the down never came" : "");
+            g_aw_down = g_aw_down_state = 0;
+        } else if (g_aw_down_state == 1 && hp <= 0 && now - g_aw_down_at > 3000 && now - g_aw_down_at < 3300)
+            logf("arena down: HP %d, still not down after 3 s (state %d): left to the game's death", hp, st);
+        return;
+    }
+    if (g_aw_down_state == 1) g_aw_down_state = 2, logf("arena down: down (gauge %.1f, timer %.1f, down count %u)", *(float *)(me + 0x714), *(float *)(me + 0x718), (unsigned char)me[0x730]);
+    if ((int)(now - g_aw_down_end) < 0) {
+        *(float *)(me + 0x718) = 15.0f;  // no bleed-out before our end
+        return;
+    }
+    if (g_aw_down_state == 2) {
+        g_aw_down_state = 3, *(float *)(me + 0x714) = 0, *(float *)(me + 0x71c) = gscp_float(0x2f8);
+        logf("arena down: %d s are over: gauge 0, hit grace %.1f s: the game's stand-up", AW_FADE_MS / 1000, *(float *)(me + 0x71c));
+    } else if (g_aw_down_state == 3 && (int)(now - g_aw_down_end) > 3000)
+        g_aw_down_state = 4, *(float *)(me + 0x718) = 0, logf("arena down: no stand-up 3 s after the gauge went to 0: bleed-out timer 0 (death and the game's revive)");
+}
 static void aw_end(const char *why) {
     if (g_awd == AWD_OVER) return;
     char *me = local_player();
@@ -594,6 +642,7 @@ static int aw_duel_frame(char *me) {
     char *o = arena_other();
     int alive = df_hp(me) > 0;
     aw_shows(now);
+    aw_down_frame(me);
     if (g_awd >= AWD_COUNT && g_awd <= AWD_RESULT) {
         if (o || g_awd == AWD_RESULT) g_awd_gone = 0;  // decided: each machine goes home on its own clock
         else if (!g_awd_gone) g_awd_gone = now | 1;
@@ -653,8 +702,10 @@ static int aw_duel_frame(char *me) {
         if ((int)(now - g_awd_round_next) < 0 || now - g_awd_at < 1000) return 0;
         g_awd_round_next = now + 200;
         int hp = df_hp(me), down = me[0x710] == 1, mine = g_awd_lost, theirs = arena_get(ARENA_KEY, g_awd_won);
-        if (g_aw_died || g_awd_fell || (hp >= 0 && hp <= 1) || down)
+        if (g_aw_died || g_awd_fell || (hp >= 0 && hp <= 1) || down) {
             mine++, logf("arena-world duel: round lost here (HP %d, downed %d, died %d, off the island %d)", hp, down, g_aw_died, g_awd_fell);
+            if (hp == 1 && !down && !g_aw_died && !g_awd_fell) aw_go_down(me, "arena-world duel");
+        }
         g_aw_died = g_awd_fell = 0;
         if (theirs < g_awd_won) theirs = g_awd_won;
         if (mine == g_awd_lost && theirs == g_awd_won) return 0;
@@ -695,7 +746,7 @@ static int aw_duel_frame(char *me) {
 static void aw_duel_left(void) {  // the island expedition is over for this machine (arena_world_frame)
     if (g_at) at_left();
     if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
-    g_aw_hub_restore = g_aw_hub_kept, g_aw_result = 1;  // the result screen comes next (result_view_hook)
+    g_aw_hub_restore = g_aw_hub_kept, g_aw_result = 1, g_aw_down = 0;  // the result screen comes next (result_view_hook)
     // arena2 Deck 17:43:15: reverted on "in the hub" the rows went gold again between the start's reset and the map
     // load (the hub is still the loaded world then), so the Arena showed gold: back only once the island is left.
     aw_gold_purple(0, "the island left");

@@ -188,7 +188,7 @@ static void arena_world_frame(int in_exped) {
                  (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0,
             arena_refill(me), ((void (*)(void))(g_base + 0x60ad60))(), aw_pouch_refill("the revive: refill");  // arena2: as at the entry
         else return;
-    } else if (hp == 0) {
+    } else if (hp == 0 && !g_aw_down) {  // arena5: down out of a round is not a death (aw_down_frame)
         g_aw_state = 4, g_aw_dead = GetTickCount();
         logf("arena-world: DEAD (HP 0), block %08x, arena-tile local %s%.1f %.1f %.1f", at, have ? "" : "(none) ", l[0], l[1], l[2]);
         return;

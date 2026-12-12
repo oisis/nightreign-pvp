@@ -349,6 +349,7 @@ static int at_frame(char *me) {
     DWORD now = GetTickCount();
     int alive = df_hp(me) > 0, round = (g_at_res[0] != '.') + (g_at_res[1] != '.') + (g_at_res[2] != '.') + 1;
     aw_shows(now);
+    aw_down_frame(me);
     at_chests_frame();
     if (g_at_st == AT_OVER) return 0;
     if (g_at_st == AT_WAIT) return at_wait(me, now, alive);
@@ -385,6 +386,7 @@ static int at_frame(char *me) {
                 arena_banner(3000, "YOU DIED: out for this round");
                 logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in %d s", round, hp, down, g_aw_died, g_at_fell,
                      AW_FADE_MS / 1000);
+                if (hp == 1 && !down && !g_aw_died && !g_at_fell) aw_go_down(me, "team arena");
             }
             g_aw_died = g_at_fell = 0;
             if (g_at_out && g_at_bench_at && (int)(now - g_at_bench_at) >= 0 && alive) {

@@ -731,6 +731,7 @@ static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hol
 static int g_arena, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
+static int g_aw_down;  // arena5: our local player is down because it is out of a round (arena_duel.h aw_go_down): no way up but ours
 static int g_aw_result;  // the last expedition was an Arena (set when it is left, cleared at the next start request): the result screen
 // arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
 // it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
@@ -1527,6 +1528,10 @@ static int finish_wanted(char *chr, char **by) {
 }
 static void finish_revive_hook(char *chr, char state, float t) {
     char *by;
+    if (g_arena_world) {  // arena5: the Arena's sides carry our effect; the invasion's finish rules are not for it
+        ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
+        return;
+    }
     int why = state == 2 ? finish_wanted(chr, &by) : 0;
     if (!why) {
         ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
@@ -1541,7 +1546,7 @@ static void finish_revive_hook(char *chr, char state, float t) {
     *(float *)(chr + 0x718) = 0;
 }
 static void finish_event_hook(void *msg, char *chr, unsigned long long kind, unsigned long long arg) {
-    if (chr && chr == g_finish_chr && g_finish_tick && (unsigned char)kind == 2) return;
+    if (!g_arena_world && chr && chr == g_finish_chr && g_finish_tick && (unsigned char)kind == 2) return;
     ((void (*)(void *, char *, unsigned long long, unsigned long long))(g_base + 0x4f2d50))(msg, chr, kind, arg);
 }
 // Every 250 ms while our local player is down (this thread, reads only): the fields above.
@@ -1686,6 +1691,7 @@ static int finish_side_ok(char *chr) {  // a down of this local character counts
 static int chr_hp(char *c);
 static void finish_down_hook(char *chr, char state, float t) {
     ((void (*)(char *, char, float))(g_base + 0x66f3b0))(chr, state, t);
+    if (g_arena_world) return;  // arena5: the down is ours there (aw_go_down)
     if (state == 1 && chr && chr == local_player() && !IsBadReadPtr(chr, 0x740))  // teams6 diagnostics: HP and noDead at the down
         logf("diag hp: we go down: HP %d, state %u, noDead %d, arena %d", chr_hp(chr), (unsigned char)chr[0x710], speffect_on(chr, 90071614), g_arena_world);
     if (state != 1 || chr != local_player() || IsBadReadPtr(chr, 0x740) || chr[0x710] != 1) return;
@@ -1726,6 +1732,10 @@ static void finish_down_hook(char *chr, char state, float t) {
          "(count decay every %.0f s out of the down)", count, was, *(float *)(chr + 0x714), timer_was, gscp_u16(0x2ca));
 }
 static void finish_hit_hook(char *chr, char *attacker, char *hit) {
+    if (g_arena_world) {  // arena5: no hit lowers the gauge of our player down out of a round (no revive); else the game's
+        if (!(g_aw_down && chr && chr == local_player())) ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
+        return;
+    }
     float before = chr && !IsBadReadPtr(chr, 0x740) ? *(float *)(chr + 0x714) : -1;
     ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
     // revive-hits (test setting): 0x66dec0 lowers the gauge by the attack's rescue amount (hit +0x150, times
@@ -2407,6 +2417,10 @@ static void diag_teams6_install(void) {
     hook_call(0x5205c6, 0x519140, (void *)mark_find_hook, "diag mark: packet 0x7d character");
 }
 static void gauge_nohit_hook(char *chr, char *attacker, char *hit) {
+    if (g_arena_world) {
+        if (!(g_aw_down && chr && chr == local_player())) ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
+        return;
+    }
     float before = chr && !IsBadReadPtr(chr, 0x740) ? *(float *)(chr + 0x714) : -1;
     ((void (*)(char *, char *, char *))(g_base + 0x66dec0))(chr, attacker, hit);
     logf("finish test: gauge call (0x44c6ac, no attacker): %s character, gauge %.1f -> %.1f", chr == local_player() ? "local" : "remote",
@@ -8255,6 +8269,7 @@ static void lone_down_frame(void) {
     static char *final_left;
     static unsigned area;
     static int mp_at_load;
+    if (g_arena_world) return;  // arena5: the Arena's downs are ours (aw_down_frame)
     char *me = local_player(), *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
     int others = sm ? (int)((*(char **)(sm + SM_PLAYERS_BEGIN + 8) - *(char **)(sm + SM_PLAYERS_BEGIN)) / SM_PLAYER_SIZE) - 1 : 0;
     int ok = me && !IsBadReadPtr(me, 0x740);
