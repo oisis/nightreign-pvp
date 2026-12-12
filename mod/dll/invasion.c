@@ -1865,10 +1865,11 @@ static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 
                                             {303400600, 303400605}, {303400900, 303400990}, {303401200, 303401202}};
 static int aw_weapon_valid(unsigned id);
 static char *aw_weapon_row(unsigned id, int *reinforced);
+static int aw_gold_purpled(const char *row);
 static int gold_hit(char *hit, int kind, int id, int *weapon) {
     *weapon = *(int *)(hit + 0x190);
     char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
-    if (row && (unsigned char)row[0x240] == 3) return 1;
+    if (row && ((unsigned char)row[0x240] == 3 || aw_gold_purpled(row))) return 1;  // gold, or gold shown purple in the Arena
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
     return 0;
@@ -8402,6 +8403,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     // Same rule as the button's label: the entry under the cursor. If the dialog cannot be read,
     // fall back on the chosen rows, where the game itself looks at the last one for its special row.
     int row = cursor_row(g_dialog);
+    g_dialog = NULL;  // the menu closes after a start request: its dialog is not read again (see cursor_row)
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, team = arena ? g_arena_type : 0,
         ours = invasion || summon || arena;
@@ -8492,12 +8494,17 @@ static void hook_offline_check(void) {
 #define DIALOG_GRID        0xff0
 #define DIALOG_ITEM_LIST   0x19a0
 #define RVA_GRID_CURSOR    0x781a50  // int (GridControl*): index of the entry under the cursor
+// arena1 crash (Deck 17:27:20, a third Arena entry): the dialog is gone once the menu closes; the SingleStart safety
+// net read the old pointer after our own Arena start, its memory reused (item list vtable slot 5 = 0: a call to 0).
+// So the pointer is dropped at the start request (fill_context_hook) and the list's vtable must be the one seen when
+// the label was built.
 static char *g_dialog;  // the dialog the label was last built for
+static void **g_dialog_list_vt;
 static int cursor_row(char *dialog) {  // the row id under the cursor, -1 if it cannot be read
     if (!dialog || IsBadReadPtr(dialog + DIALOG_ITEM_LIST, 8)) return -1;
     char *list = dialog + DIALOG_ITEM_LIST;
     void **vt = *(void ***)list;
-    if (IsBadReadPtr(vt, 6 * 8)) return -1;
+    if (IsBadReadPtr(vt, 6 * 8) || vt != g_dialog_list_vt || !vt[5]) return -1;
     int index = ((int (*)(void *))(g_base + RVA_GRID_CURSOR))(dialog + DIALOG_GRID);
     char *begin = *(char **)(list + 0x10), *end = *(char **)(list + 0x18);
     if (index < 0 || !begin || end < begin || index >= (end - begin) / 0x28) return -1;
@@ -8510,6 +8517,7 @@ static int cursor_on_invasion(char *dialog) {
 }
 static void *button_text_hook(void *out, int id, char *dialog) {
     g_dialog = dialog;
+    g_dialog_list_vt = dialog && !IsBadReadPtr(dialog + DIALOG_ITEM_LIST, 8) ? *(void ***)(dialog + DIALOG_ITEM_LIST) : NULL;
     int row = cursor_row(dialog);
     if (row == INVASION_ROW) id = g_searching ? TEXT_CANCEL_INVASION : TEXT_BEGIN_INVASION;
     else if (row == SUMMON_ROW) id = g_party && g_summon_only ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;
