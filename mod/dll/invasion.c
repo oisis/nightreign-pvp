@@ -2330,7 +2330,38 @@ static unsigned char chest_owner_hook(char *sm, unsigned *block) {
     if (arena && lines < 60) lines++, logf("arena chests: a chest on block %08x opened: %s", *block, r ? "its lot drops here" : "not dropped here (the game's owner check)");
     return r;
 }
+// The result screen's map (ResultMapViewParts, constructor 0x140a5ac30) centres on the middle of its bounds rect, the
+// whole 1536 px frame (0x140ad0920), at the default zoom of MenuCommonParam[0] (model +0x1b0 slider t, +0x1b4 min,
+// +0x1b8 max; scale = min + (max - min) t^2, 0x140ad9890). After an Arena (arena2, owner): the bounds become a box
+// round the arena (L0 frame px = (gx - 41) 256 + 128 + x, (40 - gz) 256 + 128 - z for tile 42_39), so the constructor's
+// centring and the cursor / scroll clamps keep the view on it; the zoom goes in. Both calls are the Result
+// constructor's own (the map screen and the compass build theirs elsewhere); the model is set up anew for each result.
+#define RESULT_ARENA_R    100.0f
+#define RESULT_ARENA_ZOOM 2.0f
+static void *result_zoom_hook(char *ctl, void *elem, char *model) {
+    if (g_arena_world && model) {
+        float mn = *(float *)(model + 0x1b4), mx = *(float *)(model + 0x1b8), z = RESULT_ARENA_ZOOM;
+        if (mx > mn) {
+            z = z < mn ? mn : z > mx ? mx : z;
+            *(float *)(model + 0x1b0) = __builtin_sqrtf((z - mn) / (mx - mn));
+            logf("result map: zoom %.2f (the model's %.2f..%.2f)", z, mn, mx);
+        }
+    }
+    return ((void *(*)(char *, void *, char *))(g_base + 0xad9890))(ctl, elem, model);
+}
+static void *result_view_hook(char *view, void *lay, float *rect, char *model, void *zc, unsigned type) {
+    void *r = ((void *(*)(char *, void *, float *, char *, void *, unsigned))(g_base + 0xacfab0))(view, lay, rect, model, zc, type);
+    if (g_arena_world && view) {
+        float ax = g_at ? 402.0f : 286.0f, ay = g_at ? 364.0f : 286.0f, *b = (float *)(view + 0x268), *m = (float *)(view + 0x258);
+        logf("result map: bounds %.0f %.0f %.0f %.0f -> round the %s (%.0f, %.0f) (mask %.0f %.0f %.0f %.0f)", b[0], b[1], b[2], b[3],
+             g_at ? "Team Arena" : "island", ax, ay, m[0], m[1], m[2], m[3]);
+        b[0] = ax - RESULT_ARENA_R, b[1] = ay - RESULT_ARENA_R, b[2] = ax + RESULT_ARENA_R, b[3] = ay + RESULT_ARENA_R;
+    }
+    return r;
+}
 static void diag_teams6_install(void) {
+    hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
+    hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
     hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check");
     hook_call(0x521e86, 0xef1a50, (void *)stamina_battle_hook, "stamina: an opponent near counts as battle");
     hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
