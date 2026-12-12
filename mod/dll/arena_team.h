@@ -138,9 +138,8 @@ static void at_publish(void) {  // host: the game key from the weapon target and
     snprintf(g_at_game, sizeof g_at_game, "%d,%.3s", g_at_wlvl, g_at_res);
     lobby_set(AT_GAME_KEY, g_at_game);
 }
-// The forts' 12 chests (launcher build_team_tile: Treasure + ObjAct, ObjAct flags AT_CHEST_FLAG + 0..11), held shut
-// outside a round's fight and all closed again at its COMMENCE, on every machine (at_chests_frame). Logged: any flag
-// without a block (-1: its writes are dropped).
+// The forts' 12 chests (launcher build_team_tile: Treasure + ObjAct, ObjAct flags AT_CHEST_FLAG + 0..11), not offered
+// outside a round's fight and all closed again at its COMMENCE, on every machine (chest_offer_hook, at_chests_frame).
 #define AT_CHEST_FLAG 1042397200
 #define AT_CHESTS 12
 // Arena chests (arena2, owner: they open, nothing drops). An opened treasure box (CSObjActTreasureBoxState, update
@@ -152,9 +151,8 @@ static void at_publish(void) {  // host: the game key from the weapon target and
 // AT_CHESTS forced drops a round (arena3: 11 drops in 3 min, three in 2 s: one per chest, the guard against a repeat).
 // arena4 (Deck 18:24-18:35, solo, no fight ever started: drops kept coming): a hook on the box state's flag reads
 // (0x1405d6750) did not stop the opening, and its flag set (0x1405d6770) never ran for these chests. So: (1) no drop
-// while locked, the owner check refuses (the drop is bound to it, verified: 0x1405d847d -> return on 0); (2) the
-// chests' ObjAct flags themselves are held at 1 (opened) while locked and all set to 0 at COMMENCE, the way the round
-// start used to close them (at_chests_frame, 4 times a second, every machine). Locked = not in a round's fight.
+// while locked, the owner check refuses (the drop is bound to it, verified: 0x1405d847d -> return on 0); (2) arena6:
+// no offer while locked, opened chests set back at COMMENCE (chest_offer_hook). Locked = not in a round's fight.
 // The chest talisman (lot 1102000016: 8 accessory entries, 125 points each, launcher) gets 8 new talismans from the
 // entry talismans' 61 before every drop, so each chest's talisman is uniform over the 61.
 static int g_at_chest_drops, g_at_chest_open;  // this round: forced drops; chests opened (bit per chest)
@@ -190,26 +188,66 @@ static unsigned char chest_owner_hook(char *sm, unsigned *block) {
          r ? "drops here" : "not dropped here (the game's owner check)", g_at_chest_drops, g_at_chest_open);
     return r;
 }
-static void at_chests_install(void) { hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check"); }
-static void at_chests_frame(void) {  // the lock on the chests' flags (see above); opens logged
+// arena6 (owner, 0.5.4: before the fight a chest still opened, dropped nothing, and stayed spent): the flags never gated
+// it. A chest is an ObjAct (MSB StateType 5, CSObjActTreasureBoxState vtable 0x142c290e0, its flag AT_CHEST_FLAG + k at
+// state +0x10, the state at ObjAct +0xa0, the block at ObjAct +0). The player's loop (0x1405db000) offers only ObjActs
+// whose status +0x58 is not 3 (opening) or 4 (done) and that 0x1405d4ef0(ObjAct, character) accepts (call 0x1405db01d):
+// refused there while locked, no prompt and no open. The game sets the flag at the open and status 4 at its end
+// (0x1405d6429) and never takes a box back to 0; at each COMMENCE every opened chest is set back as the game does for a
+// door (status 0, timers +0x48 / +0x68 0, the drop timer state +0x14 -1) and its flag to 0, so it opens and drops again.
+static char *g_at_chest_oa[AT_CHESTS];  // each chest's ObjAct, seen by the offer check (checked again before use)
+static int at_chest_k(char *oa) {
+    if (!oa || IsBadReadPtr(oa, 0xc0) || (*(unsigned *)oa >> 8) != 0x3c2a27u) return -1;
+    char *st = *(char **)(oa + 0xa0);
+    if (!st || IsBadReadPtr(st, 0x18) || *(void **)st != (void *)(g_base + 0x2c290e0)) return -1;
+    unsigned k = *(unsigned *)(st + 0x10) - AT_CHEST_FLAG;
+    return k < AT_CHESTS ? (int)k : -1;
+}
+static unsigned char chest_offer_hook(char *oa, char *chr) {
+    int k = g_arena_world ? at_chest_k(oa) : -1;
+    if (k >= 0) {
+        g_at_chest_oa[k] = oa;
+        if (g_at && at_chests_locked()) {
+            static DWORD told;
+            if (GetTickCount() - told > 10000) told = GetTickCount(), logf("arena chests: chest %d not offered: locked until the fight is on (state %d)", k, g_at_st);
+            return 0;
+        }
+    }
+    return ((unsigned char (*)(char *, char *))(g_base + 0x5d4ef0))(oa, chr);
+}
+static void at_chests_install(void) {
+    hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check");
+    hook_call(0x5db01d, 0x5d4ef0, (void *)chest_offer_hook, "arena chests: the ObjAct offer check");
+}
+static void at_chests_frame(void) {  // opens logged; at COMMENCE the opened chests set back (see above)
     static DWORD next;
     static int phase = -1;  // 1 locked, 0 open for the fight
     DWORD now = GetTickCount();
     char *man = flag_man();
     if ((int)(now - next) < 0 || !man) return;
     next = now + 250;
-    int lock = at_chests_locked(), none = 0, changed = 0;
+    int lock = at_chests_locked(), none = 0, rearmed = 0, seen = 0;
+    if (!lock && phase == 1)
+        for (int k = 0; k < AT_CHESTS; k++) {
+            char *oa = g_at_chest_oa[k];
+            if (at_chest_k(oa) != k) continue;
+            seen++;
+            if (*(int *)(oa + 0x58) == 4) {
+                *(int *)(oa + 0x58) = 0, *(float *)(oa + 0x48) = 0, *(float *)(oa + 0x68) = 0, *(float *)(*(char **)(oa + 0xa0) + 0x14) = -1.0f, rearmed++;
+                logf("arena chests: chest %d was opened outside the fight (or last round): closed again, its lot armed", k);
+            }
+        }
     for (int k = 0; k < AT_CHESTS; k++) {
         int st = flag_state_in(man, AT_CHEST_FLAG + k);
         if (st < 0) { none++; continue; }
-        if (lock && st == 0) two_flag(AT_CHEST_FLAG + k, 1, 1), changed++;
-        else if (!lock && phase == 1 && st == 1) two_flag(AT_CHEST_FLAG + k, 1, 0), changed++;
-        else if (!lock && phase == 0 && st == 1 && !(g_at_chest_open >> k & 1))
-            g_at_chest_open |= 1 << k, logf("team arena: chest %d opened (flag %d)", k, AT_CHEST_FLAG + k);
+        if (!lock && phase == 1 && st == 1) two_flag(AT_CHEST_FLAG + k, 1, 0);
+        else if (st == 1 && !(g_at_chest_open >> k & 1))
+            g_at_chest_open |= 1 << k, logf("team arena: chest %d opened (flag %d)%s", k, AT_CHEST_FLAG + k, lock ? " while locked" : "");
     }
     if (lock != phase) {
         if (!lock) g_at_chest_drops = g_at_chest_open = 0;
-        logf("team arena: the forts' chests %s (%d flags changed, %d without a block)", lock ? "locked until the fight is on" : "open: the fight is on", changed, none);
+        logf("team arena: the forts' chests %s (%d chest objects known, %d set back, %d flags without a block)", lock ? "locked until the fight is on" : "open: the fight is on",
+             seen, rearmed, none);
         phase = lock;
     }
 }
@@ -443,6 +481,7 @@ static void at_reset(void) {
     g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = g_at_cd = g_at_fell = g_at_won = g_at_lost = g_at_final = 0;
     g_at_seen = g_at_gone = g_at_wait0 = g_at_at = g_at_next = g_at_check = 0, g_at_teams[0] = g_at_game[0] = 0;
     g_at_fade_at = g_at_move_at = g_at_bench_at = 0, g_at_chest_drops = g_at_chest_open = 0;
+    memset(g_at_chest_oa, 0, sizeof g_at_chest_oa);
     memcpy(g_at_res, "...", 4);
 }
 static void at_left(void) {  // the island is left (aw_duel_left)
