@@ -35,6 +35,7 @@ static void aw_hub_restore_frame(void);  // arena_duel.h: the hub's loadout back
 static void aw_pouch_refill(const char *why);  // arena_duel.h: the lent goods as at the Arena entry
 static void arena_refill(char *me);           // hub_arena.h: HP and FP full
 static void arena_fade(float ratio, float time, int freeze, const char *why);  // hub_arena.h
+static void aw_weapons_tier(char *pd, int refresh);                             // arena_duel.h
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
@@ -156,6 +157,12 @@ static void arena_world_frame(int in_exped) {
     char *me = local_player();
     if (!me || IsBadReadPtr(me, 0x740)) return;
     aw_no_bird(me);
+    static DWORD tier_next;
+    if (g_aw_state == 2 && (int)(GetTickCount() - tier_next) >= 0) {  // a weapon picked up and taken in hand: at the tier too
+        tier_next = GetTickCount() + 1000;
+        char *pd = aw_pd();
+        if (pd) aw_weapons_tier(pd, 2);
+    }
     float p[3], l[3], hit[3];
     float kill_y = g_at ? AT_KILL_Y : ARENA_PLATE[1] - ARENA_KILL_M;
     if (g_aw_state == 2 && df_hp(me) > 0 && df_chr_pos(me, p) && aw_local(p, l) && l[1] < kill_y) {  // every frame
@@ -192,6 +199,7 @@ static void arena_world_frame(int in_exped) {
     if (g_aw_state == 0) {
         logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d, bird route %d", at, p[0], p[1], p[2], hp, aw_bird_route(me));
         aw_level15("arrival on the island");
+        aw_pouch_refill("arrival: refill");  // arena3: the item slots again once the character is in the world
         // arena2 (Deck 17:09:26-28, Team Arena): the tile's collision and assets come in over ~2 s; held at y + 25 and
         // falling between the checks, the character was seen falling three times before the fort appeared. Black until
         // it stands on its spot (or 10 s at most), checked every 0.1 s.

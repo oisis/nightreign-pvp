@@ -185,6 +185,12 @@ static const unsigned AW_GOLD_IDS[] = {2140000,  3090000,  3100000,  3140000,  3
                                        70214000, 70315000, 70902000, 71115000, 71504000, 71609000, 72305000};
 #define AW_GOLD_COUNT (sizeof AW_GOLD_IDS / sizeof *AW_GOLD_IDS)
 static char *g_aw_gold_rows[AW_GOLD_COUNT];  // rows set to purple (NULL: not changed)
+// arena4 (owner: the frame went purple, the damage stayed gold): the base attack too, x 100 / 114 (GOLD_PVP_PCT's
+// purple -> gold step) while in an Arena: physical, magic, fire, lightning (+0xc8..+0xce, u16) and holy (+0x18c),
+// checked against the regulation's rows (4050000: 117 61 0 0). The shown AR and every hit (PvE too) follow; the PvP
+// cut no longer applies to these rows there (gold_hit). Back with the rarity.
+static const unsigned short AW_GOLD_ATK[5] = {0xc8, 0xca, 0xcc, 0xce, 0x18c};
+static unsigned short g_aw_gold_atk[AW_GOLD_COUNT][5];
 static int aw_gold_purpled(const char *row) {
     for (unsigned i = 0; row && i < AW_GOLD_COUNT; i++)
         if (g_aw_gold_rows[i] == row) return 1;
@@ -195,13 +201,24 @@ static void aw_gold_purple(int on, const char *why) {
     for (unsigned i = 0; i < AW_GOLD_COUNT; i++) {
         char *row = on ? aw_weapon_row(AW_GOLD_IDS[i], NULL) : g_aw_gold_rows[i];
         if (!row || IsBadWritePtr(row + 0x240, 1)) continue;
-        if (on && (unsigned char)row[0x240] == 3) row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
-        if (!on && (unsigned char)row[0x240] == 2) row[0x240] = 3, n++;
+        if (on && (unsigned char)row[0x240] == 3) {
+            row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
+            for (int k = 0; k < 5; k++) {
+                unsigned short *a = (unsigned short *)(row + AW_GOLD_ATK[k]);
+                g_aw_gold_atk[i][k] = *a, *a = (unsigned short)((*a * 100 + 57) / 114);
+            }
+        }
+        if (!on && (unsigned char)row[0x240] == 2) {
+            row[0x240] = 3, n++;
+            for (int k = 0; k < 5; k++) *(unsigned short *)(row + AW_GOLD_ATK[k]) = g_aw_gold_atk[i][k];
+        }
         if (!on) g_aw_gold_rows[i] = NULL;
     }
-    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "shown purple (rarity 3 -> 2)" : "gold again (rarity 2 -> 3)");
+    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "purple (rarity 3 -> 2, base attack x 100 / 114)" : "gold again (rarity 2 -> 3, base attack back)");
 }
-static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map load (no live character)
+// refresh 0: in a map load (no live character); 1: a reset / round; 2: the check every second (arena4, owner: weapons
+// from the chests too), logged only when it changes a level
+static void aw_weapons_tier(char *pd, int refresh) {
     int changed = 0;
     for (int i = 0; i < 6; i++) {
         unsigned id = aw_weapon_id(pd, i);
@@ -209,7 +226,7 @@ static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map loa
         if (!row) continue;
         int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = AW_WEAPON_TIER - rarity, ok = 0;
         if (want < 0) {
-            logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
+            if (refresh != 2) logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
             continue;
         }
         while (want != lv && (aw_weapon_row(id - lv + want, &ok), !ok)) want += want > lv ? -1 : 1;  // a level with a reinforce row only
@@ -226,7 +243,7 @@ static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map loa
     }
     char *me = local_player();
     if (changed && me && refresh) ((void (*)(char *))(g_base + 0x66eff0))(me);
-    logf("arena-world: hand weapons at the tier %d: now %u %u %u %u %u %u", AW_WEAPON_TIER, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2),
+    if (refresh != 2 || changed) logf("arena-world: hand weapons at the tier %d: now %u %u %u %u %u %u", AW_WEAPON_TIER, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2),
          aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
 }
 // The start's loadout reset, 0x140202aa0(GameDataMan, player data, CharaInitParam id), called by SingleSetup (step 18,
@@ -313,6 +330,87 @@ static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
     if (added) ((void (*)(char *))(g_base + 0x1f3990))(pd + 0x1d8);
     if (added || topped || !strstr(why, "refill")) logf("arena-world: %s: the pouch's lent goods put back: %d, counts back: %d%s", why, added, topped, line);
 }
+// The item slots (arena3, owner: the perfume never showed though put back in slot 4): an expedition has
+// 0x1401f2370(pd + 0x1d8) = min(PlayerCommonParam[0] +0xe (4) + o[+0xd8] + o[+0xd9], +0xf (8)) + o[+0xe4], at most 10,
+// o = *(pd + 0x1d8 + 0x2f8) (the merchant's Small Pouch raises it); the hub's Sparring Grounds pouch held 8, so slots
+// 4..7 were there but hidden. In an Arena the extra-slot byte o[+0xe4] is raised until every carried good's slot shows,
+// and set back once the island is left (aw_duel_left).
+static int g_aw_slots_was = -1;  // o[+0xe4] before the Arena raised it
+static void aw_pouch_slots(char *pd, const aw_pouch *want, const char *why) {
+    int need = 0;
+    for (int s = 0; s < 18; s++)
+        if (want->id[s] && want->n[s]) need = s + 1;
+    char *o = pd ? *(char **)(pd + 0x4d0) : NULL;
+    if (!need || !o || IsBadWritePtr(o + 0xe4, 1)) return;
+    int have = ((int (*)(char *))(g_base + 0x1f2370))(pd + 0x1d8), was = (unsigned char)o[0xe4];
+    if (need > 10) need = 10;
+    if (have >= need) return;
+    if (g_aw_slots_was < 0) g_aw_slots_was = was;
+    o[0xe4] = (char)(was + need - have);
+    logf("arena-world: %s: item slots %d -> %d (the extra-slot byte %d -> %d) for the lent goods up to slot %d", why, have,
+         ((int (*)(char *))(g_base + 0x1f2370))(pd + 0x1d8), was, (unsigned char)o[0xe4], need - 1);
+}
+static void aw_pouch_slots_back(void) {
+    char *pd = aw_pd(), *o = pd ? *(char **)(pd + 0x4d0) : NULL;
+    if (g_aw_slots_was < 0) return;
+    if (o && !IsBadWritePtr(o + 0xe4, 1)) logf("arena-world: the island left: the extra-slot byte %d -> %d", (unsigned char)o[0xe4], g_aw_slots_was), o[0xe4] = (char)g_aw_slots_was;
+    g_aw_slots_was = -1;
+}
+// Two random talismans for every Arena entry (arena3, owner), equipped in ChrAsm slots 21 and 22 (the handle array
+// pd + 0x28c + 4 s: hands 0..5, protectors 16..19 (0x9...), talismans 21..24, relics 26..31; read on the Deck). The pool:
+// EquipParamAccessory's named talismans (rarity 1 / 2, isDrop 1; not the unique 7000 Symbol of Avarice, not the
+// unnamed 9xxx rows). Made as the goods are, with the accessory handle 0xa0000000 | n (0x14069fc90(gaitem manager,
+// &handle, id), the twin of 0x1406a02f0), into the inventory (0x1401f0160), then 0x1401f3430(pd + 0x1d8, slot, index,
+// 0, 1). Drawn once per entry and put on after both loadout resets. A death / round puts back what is still owned
+// (the inventory entry at its index: handle +0, count +8, as the goods' count); a discarded one is gone for good.
+static const unsigned short AW_TALISMANS[] = {1000, 1010, 1020, 1040, 1100, 1110, 1150, 1160, 1170, 1180, 1190, 1200, 1210, 1230, 1250, 2000,
+                                              2010, 2020, 2030, 2040, 2050, 2060, 2070, 2080, 2090, 2100, 2120, 2130, 2150, 2160, 2170, 2180,
+                                              2190, 2200, 2210, 2220, 3000, 3040, 3060, 3070, 3080, 3090, 4000, 4010, 4020, 4030, 4040, 4050,
+                                              4070, 4080, 4090, 4100, 5000, 5020, 5030, 5040, 5050, 5060, 6020, 6070, 6110};
+#define AW_TAL_N (sizeof AW_TALISMANS / sizeof *AW_TALISMANS)
+static struct { unsigned id, handle; int idx, gone; } g_aw_tal[2];  // id 0: not drawn for this entry
+static void aw_tal_draw(void) {
+    unsigned a = (unsigned)(__rdtsc() % AW_TAL_N), b = (unsigned)((a + 1 + (GetTickCount() ^ (unsigned)__rdtsc() >> 7) % (AW_TAL_N - 1)) % AW_TAL_N);
+    memset(g_aw_tal, 0, sizeof g_aw_tal);
+    g_aw_tal[0].id = AW_TALISMANS[a], g_aw_tal[1].id = AW_TALISMANS[b];
+    logf("arena-world: the entry's two talismans: %u and %u", g_aw_tal[0].id, g_aw_tal[1].id);
+}
+static void aw_tal_equip(char *pd, int refresh, const char *why) {  // after a loadout reset: made anew and put on
+    char *gm = *(char **)(g_base + 0x3c131c8);
+    if (!pd || !gm || !g_aw_tal[0].id) return;
+    for (int k = 0; k < 2; k++) {
+        _Alignas(16) unsigned hd[4] = {0};
+        ((void *(*)(char *, unsigned *, unsigned))(g_base + 0x69fc90))(gm, hd, g_aw_tal[k].id);
+        int idx = ((int (*)(char *, unsigned *, int, unsigned char, unsigned char, unsigned char))(g_base + 0x1f0160))(pd + 0x1d8, hd, 1, ((unsigned char *)hd)[4], 0, 0);
+        ((void (*)(unsigned *))(g_base + 0x6c1c80))(hd);
+        if (idx >= 0) ((void (*)(char *, int, int, int, int))(g_base + 0x1f3430))(pd + 0x1d8, 21 + k, idx, 0, 1);
+        g_aw_tal[k].idx = idx, g_aw_tal[k].handle = *(unsigned *)(pd + 0x28c + 4 * (21 + k)), g_aw_tal[k].gone = 0;
+    }
+    char *me = local_player();
+    if (refresh && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+    logf("arena-world: %s: talismans %u (index %d, handle %08x) and %u (index %d, handle %08x) on, slots 21..24 now %08x %08x %08x %08x", why,
+         g_aw_tal[0].id, g_aw_tal[0].idx, g_aw_tal[0].handle, g_aw_tal[1].id, g_aw_tal[1].idx, g_aw_tal[1].handle, *(unsigned *)(pd + 0x2e0),
+         *(unsigned *)(pd + 0x2e4), *(unsigned *)(pd + 0x2e8), *(unsigned *)(pd + 0x2ec));
+}
+static void aw_tal_keep(char *pd, const char *why) {  // a death / a round: back on if still owned and its slot is free
+    char *inv = pd ? *(char **)(pd + 0x420 + 0x98) : NULL;
+    int on = 0;
+    for (int k = 0; inv && k < 2; k++) {
+        if (!g_aw_tal[k].id || g_aw_tal[k].gone || !g_aw_tal[k].handle || g_aw_tal[k].idx < 0) continue;
+        unsigned *slot = (unsigned *)(pd + 0x28c + 4 * (21 + k));
+        if (*slot == g_aw_tal[k].handle) continue;
+        char *e = ((char *(*)(char *, int))(g_base + 0x1f6d80))(inv, g_aw_tal[k].idx);
+        if (!e || IsBadReadPtr(e, 12) || *(unsigned *)e != g_aw_tal[k].handle || !*(unsigned *)(e + 8)) {
+            g_aw_tal[k].gone = 1, logf("arena-world: %s: talisman %u was discarded: not given back", why, g_aw_tal[k].id);
+            continue;
+        }
+        if (*slot && *slot != 0xffffffffu) continue;  // another talisman chosen there
+        ((void (*)(char *, int, int, int, int))(g_base + 0x1f3430))(pd + 0x1d8, 21 + k, g_aw_tal[k].idx, 0, 1), on++;
+        logf("arena-world: %s: talisman %u on again (slot %d)", why, g_aw_tal[k].id, 21 + k);
+    }
+    char *me = local_player();
+    if (on && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+}
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     unsigned keep[6] = {0};
     int on = g_arena_world && pd && !IsBadReadPtr(pd, 0x400);
@@ -327,6 +425,9 @@ static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     aw_equip_kept(pd, keep, why, 1);
     aw_weapons_tier(pd, 1);
     aw_pouch_put(pd, &pouch, why);
+    aw_pouch_slots(pd, &pouch, why);
+    if (!g_aw_tal[0].id) aw_tal_draw();
+    aw_tal_equip(pd, 1, why);
 }
 // The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
 // the flask line "set at 200ed7" is inside it): GameDataMan::Reset_forEnterIngameTutorial 0x140200af0 (void; the player
@@ -356,6 +457,8 @@ static void aw_enter_reset_hook(void) {
         aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
         aw_weapons_tier(pd, 0);
         aw_pouch_put(pd, &pouch, "the map load's loadout reset");
+        aw_pouch_slots(pd, &pouch, "the map load's loadout reset");
+        aw_tal_equip(pd, 0, "the map load's loadout reset");
     }
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
@@ -365,11 +468,12 @@ static void aw_enter_reset_hook(void) {
 static aw_pouch g_aw_hub_pouch;  // the hub's lent goods in the quick slots at the Arena entry
 static void aw_pouch_refill(const char *why) {  // a round start / a revive: the goods as at the Arena entry
     char *pd = aw_pd();
-    if (pd && g_arena_world) aw_pouch_put(pd, &g_aw_hub_pouch, why);
+    if (pd && g_arena_world) aw_pouch_put(pd, &g_aw_hub_pouch, why), aw_pouch_slots(pd, &g_aw_hub_pouch, why), aw_tal_keep(pd, why);
 }
 static void aw_hub_snapshot(void) {
     char *pd = aw_pd();
     g_aw_hub_kept = pd != NULL, g_aw_hub_restore = 0;
+    g_aw_tal[0].id = g_aw_tal[1].id = 0;  // a new entry: two new talismans at its first reset
     for (int i = 0; pd && i < 6; i++) g_aw_hub_weapons[i] = aw_weapon_id(pd, i);
     if (pd) aw_pouch_read(pd, &g_aw_hub_pouch);
     logf("arena-world: the hub's hand weapons at the Arena entry: %u %u %u %u %u %u", g_aw_hub_weapons[0], g_aw_hub_weapons[1], g_aw_hub_weapons[2],
@@ -377,9 +481,6 @@ static void aw_hub_snapshot(void) {
 }
 static void aw_hub_restore_frame(void) {  // every frame out of the island (arena_world_frame)
     static DWORD since;
-    int purple = 0;
-    for (unsigned i = 0; i < AW_GOLD_COUNT; i++) purple |= g_aw_gold_rows[i] != NULL;
-    if (purple && hub_here() == 1) aw_gold_purple(0, "back in the Roundtable Hold");
     if (!g_aw_hub_restore || hub_here() != 1) return (void)(since = 0);
     if (!since) since = GetTickCount() | 1;
     char *pd = aw_pd();
@@ -595,6 +696,11 @@ static void aw_duel_left(void) {  // the island expedition is over for this mach
     if (g_at) at_left();
     if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
     g_aw_hub_restore = g_aw_hub_kept;
+    // arena2 Deck 17:43:15: reverted on "in the hub" the rows went gold again between the start's reset and the map
+    // load (the hub is still the loaded world then), so the Arena showed gold: back only once the island is left.
+    aw_gold_purple(0, "the island left");
+    aw_pouch_slots_back();
+    g_aw_tal[0].id = g_aw_tal[1].id = 0;
     if (g_aw_role != 2) g_level_set = 0;  // the host's own level: the next start's loadout reset sets it anew (a joiner's: join_over)
     logf("arena-world duel: left the island (role %d, duel state %d, rounds won %d, lost %d)", g_aw_role, g_awd, g_awd_won, g_awd_lost);
     g_aw_role = 0, g_aw_entry = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;
