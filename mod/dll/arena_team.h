@@ -144,9 +144,51 @@ static void at_publish(void) {  // host: the game key from the weapon target and
 // without a block (-1: its writes are dropped, the chest would never close).
 #define AT_CHEST_FLAG 1042397200
 #define AT_CHESTS 12
+// Arena chests (arena2, owner: they open, nothing drops). An opened treasure box (CSObjActTreasureBoxState, update
+// 0x1405d83e0) asks the session at 0x1405d847d (0x140df0e50(session manager [0x143c21ec8], &map block)) whether the
+// chest's block is ours: in a session (lobby state 3 or 6) only a block in the "owned by me" set drops its lot
+// (0x140576f00 -> the ItemLot chain, 0x14056a5b0); no session: always. The Arena opens a host session at once, and its
+// tile (m60_42_39 variant 6 / 8) is owned by nobody, so no chest ever dropped. In an Arena world the host's machine
+// drops for its tile (the game hands map items to the members itself); a joiner's stays the game's answer. At most
+// AT_CHESTS forced drops a round (arena3: 11 drops in 3 min, three in 2 s: one per chest, the guard against a repeat).
+// arena3 (owner): the chests open only once the fight is on (COMMENCE), on every machine. The box's state asks its flag
+// through 0x1405d6750(&flag, tag) (four sites, "closed" = !flag); while locked our flags read as opened, so there is no
+// prompt and nothing is used up. Opening sets it through 0x1405d6770(&flag, on, tag) (six sites): logged per chest.
+static int g_at_chest_drops, g_at_chest_open;  // this round: forced drops; chests opened (bit per chest)
+static int at_chest_k(const int *id) { return id && *id >= AT_CHEST_FLAG && *id < AT_CHEST_FLAG + AT_CHESTS ? *id - AT_CHEST_FLAG : -1; }
+static char at_chest_read_hook(int *id, void *tag) {
+    char r = ((char (*)(int *, void *))(g_base + 0x5d6750))(id, tag);
+    if (at_chest_k(id) < 0 || !g_arena_world || !g_at) return r;
+    static int told = -1;
+    int lock = g_at_st != AT_FIGHT;
+    if (lock != told) told = lock, logf("team arena: the forts' chests %s", lock ? "locked (they read as opened: no prompt) until the fight is on" : "unlocked: the fight is on");
+    return lock ? 1 : r;
+}
+static char at_chest_set_hook(int *id, char on, void *tag) {
+    int k = at_chest_k(id);
+    if (k >= 0 && on && g_arena_world && !(g_at_chest_open >> k & 1))
+        g_at_chest_open |= 1 << k, logf("team arena: chest %d opened (flag %d, entity block %08x, state %d)", k, *id, aw_block(), g_at_st);
+    return ((char (*)(int *, char, void *))(g_base + 0x5d6770))(id, on, tag);
+}
+static unsigned char chest_owner_hook(char *sm, unsigned *block) {
+    unsigned char r = ((unsigned char (*)(char *, unsigned *))(g_base + 0xdf0e50))(sm, block);
+    int arena = g_arena_world && block && (*block >> 8) == 0x3c2a27u;
+    if (!arena) return r;
+    if (!r && g_aw_role != 2 && g_at_chest_drops < AT_CHESTS) r = 1, g_at_chest_drops++;
+    logf("arena chests: a chest's lot on block %08x: %s (forced drops this round %d, chests opened mask %03x)", *block,
+         r ? "drops here" : "not dropped here (the game's owner check)", g_at_chest_drops, g_at_chest_open);
+    return r;
+}
+static void at_chests_install(void) {
+    static const unsigned reads[] = {0x5d81ee, 0x5d821e, 0x5d825e, 0x5d828e}, sets[] = {0x5d78f1, 0x5d7951, 0x5d79c1, 0x5d7c5f, 0x5d7c9f, 0x5d7cef};
+    for (unsigned i = 0; i < sizeof reads / sizeof *reads; i++) hook_call(reads[i], 0x5d6750, (void *)at_chest_read_hook, "team arena: a chest's flag read (the lock)");
+    for (unsigned i = 0; i < sizeof sets / sizeof *sets; i++) hook_call(sets[i], 0x5d6770, (void *)at_chest_set_hook, "team arena: a chest's flag set (the open log)");
+    hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check");
+}
 static void at_chests_close(void) {
     char *man = flag_man();
     int open = 0, none = 0;
+    g_at_chest_drops = g_at_chest_open = 0;
     for (int k = 0; man && k < AT_CHESTS; k++) {
         int st = flag_state_in(man, AT_CHEST_FLAG + k);
         open += st == 1, none += st < 0;
@@ -381,7 +423,7 @@ static int at_frame(char *me) {
 static void at_reset(void) {
     g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = g_at_cd = g_at_fell = g_at_won = g_at_lost = g_at_final = 0;
     g_at_seen = g_at_gone = g_at_wait0 = g_at_at = g_at_next = g_at_check = 0, g_at_teams[0] = g_at_game[0] = 0;
-    g_at_fade_at = g_at_move_at = g_at_bench_at = 0;
+    g_at_fade_at = g_at_move_at = g_at_bench_at = 0, g_at_chest_drops = g_at_chest_open = 0;
     memcpy(g_at_res, "...", 4);
 }
 static void at_left(void) {  // the island is left (aw_duel_left)

@@ -2316,20 +2316,7 @@ static char stamina_battle_hook(void *snd) {
     char r = ((char (*)(void *))(g_base + 0xef1a50))(snd);
     return r ? r : (char)opponent_near(STAMINA_OPPONENT_M);
 }
-// Arena chests (arena2, owner: they open, nothing drops). An opened treasure box (CSObjActTreasureBoxState, update
-// 0x1405d83e0) asks the session at 0x1405d847d (0x140df0e50(session manager [0x143c21ec8], &map block)) whether the
-// chest's block is ours: in a session (lobby state 3 or 6) only a block in the "owned by me" set drops its lot
-// (0x140576f00 -> the ItemLot chain, 0x14056a5b0); no session: always. The Arena opens a host session at once, and its
-// tile (m60_42_39 variant 6 / 8) is owned by nobody, so no chest ever dropped. In an Arena world the host's machine
-// drops for its tile (the game hands map items to the members itself); a joiner's stays the game's answer.
-static unsigned char chest_owner_hook(char *sm, unsigned *block) {
-    unsigned char r = ((unsigned char (*)(char *, unsigned *))(g_base + 0xdf0e50))(sm, block);
-    int arena = g_arena_world && block && (*block >> 8) == 0x3c2a27u;
-    if (!r && arena && g_aw_role != 2) r = 1;
-    static int lines;
-    if (arena && lines < 60) lines++, logf("arena chests: a chest on block %08x opened: %s", *block, r ? "its lot drops here" : "not dropped here (the game's owner check)");
-    return r;
-}
+static void at_chests_install(void);  // arena_team.h: the forts' chests (lock, open log, the drop's owner check)
 // The result screen's map (ResultMapViewParts, constructor 0x140a5ac30) centres on the middle of its bounds rect, the
 // whole 1536 px frame (0x140ad0920), at the default zoom of MenuCommonParam[0] (model +0x1b0 slider t, +0x1b4 min,
 // +0x1b8 max; scale = min + (max - min) t^2, 0x140ad9890). After an Arena (arena2, owner): the bounds become a box
@@ -2362,7 +2349,7 @@ static void *result_view_hook(char *view, void *lay, float *rect, char *model, v
 static void diag_teams6_install(void) {
     hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
     hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
-    hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check");
+    at_chests_install();
     hook_call(0x521e86, 0xef1a50, (void *)stamina_battle_hook, "stamina: an opponent near counts as battle");
     hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
     hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
