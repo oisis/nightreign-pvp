@@ -695,7 +695,7 @@ static int aw_duel_frame(char *me) {
 static void aw_duel_left(void) {  // the island expedition is over for this machine (arena_world_frame)
     if (g_at) at_left();
     if (g_aw_role == 2 && g_awd >= AWD_COUNT && g_awd <= AWD_ROUND_OVER) notice(12), logf("arena-world duel: the host's world is gone mid-duel: back in the Roundtable Hold");
-    g_aw_hub_restore = g_aw_hub_kept;
+    g_aw_hub_restore = g_aw_hub_kept, g_aw_result = 1;  // the result screen comes next (result_view_hook)
     // arena2 Deck 17:43:15: reverted on "in the hub" the rows went gold again between the start's reset and the map
     // load (the hub is still the loaded world then), so the Arena showed gold: back only once the island is left.
     aw_gold_purple(0, "the island left");

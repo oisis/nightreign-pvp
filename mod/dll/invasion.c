@@ -731,6 +731,7 @@ static int g_hub_hosting;  // hub-host (test): our session in the Roundtable Hol
 static int g_arena, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
+static int g_aw_result;  // the last expedition was an Arena (set when it is left, cleared at the next start request): the result screen
 // arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
 // it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
 // Kept apart from g_arena_role, which steers the hub Arena's hub-host / hub-join paths.
@@ -2324,10 +2325,12 @@ static void at_chests_install(void);  // arena_team.h: the forts' chests (lock, 
 // round the arena (L0 frame px = (gx - 41) 256 + 128 + x, (40 - gz) 256 + 128 - z for tile 42_39), so the constructor's
 // centring and the cursor / scroll clamps keep the view on it; the zoom goes in. Both calls are the Result
 // constructor's own (the map screen and the compass build theirs elsewhere); the model is set up anew for each result.
+// arena5 (owner, 0.5.3: not zoomed): g_arena_world is cleared as the expedition ends, before the result screen is
+// built, so the hooks never acted; they go by g_aw_result now, and the view as built is logged (0x140a4e691).
 #define RESULT_ARENA_R    100.0f
 #define RESULT_ARENA_ZOOM 2.0f
 static void *result_zoom_hook(char *ctl, void *elem, char *model) {
-    if (g_arena_world && model) {
+    if ((g_aw_result || g_arena_world) && model) {
         float mn = *(float *)(model + 0x1b4), mx = *(float *)(model + 0x1b8), z = RESULT_ARENA_ZOOM;
         if (mx > mn) {
             z = z < mn ? mn : z > mx ? mx : z;
@@ -2339,7 +2342,7 @@ static void *result_zoom_hook(char *ctl, void *elem, char *model) {
 }
 static void *result_view_hook(char *view, void *lay, float *rect, char *model, void *zc, unsigned type) {
     void *r = ((void *(*)(char *, void *, float *, char *, void *, unsigned))(g_base + 0xacfab0))(view, lay, rect, model, zc, type);
-    if (g_arena_world && view) {
+    if ((g_aw_result || g_arena_world) && view) {
         float ax = g_at ? 402.0f : 286.0f, ay = g_at ? 364.0f : 286.0f, *b = (float *)(view + 0x268), *m = (float *)(view + 0x258);
         logf("result map: bounds %.0f %.0f %.0f %.0f -> round the %s (%.0f, %.0f) (mask %.0f %.0f %.0f %.0f)", b[0], b[1], b[2], b[3],
              g_at ? "Team Arena" : "island", ax, ay, m[0], m[1], m[2], m[3]);
@@ -2347,7 +2350,18 @@ static void *result_view_hook(char *view, void *lay, float *rect, char *model, v
     }
     return r;
 }
+static void *result_parts_hook(char *self, void *a2, void *a3, void *a4, void *a5, void *a6, void *a7, void *a8, void *a9) {
+    void *r = ((void *(*)(char *, void *, void *, void *, void *, void *, void *, void *, void *))(g_base + 0xa5ac30))(self, a2, a3, a4, a5, a6, a7, a8, a9);
+    if ((g_aw_result || g_arena_world) && self && !IsBadReadPtr(self + 0x1550, 0x298)) {
+        char *v = self + 0x1550;
+        logf("result map: built: view offset %.1f %.1f, zoom %.3f, bounds %.0f %.0f %.0f %.0f, cursor %.1f %.1f", *(float *)(v + 0x28c), *(float *)(v + 0x290),
+             *(float *)(v + 0x294), *(float *)(v + 0x268), *(float *)(v + 0x26c), *(float *)(v + 0x270), *(float *)(v + 0x274), *(float *)(self + 0x1980),
+             *(float *)(self + 0x1988));
+    }
+    return r;
+}
 static void diag_teams6_install(void) {
+    hook_call(0xa4e691, 0xa5ac30, (void *)result_parts_hook, "result map: the view as built");
     hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
     hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
     at_chests_install();
@@ -8445,7 +8459,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, team = arena ? g_arena_type : 0,
         ours = invasion || summon || arena;
     unsigned char choice = (unsigned char)request[REQ_PLAYERS_CHOICE];
-    g_arena_world = arena;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
+    g_arena_world = arena, g_aw_result = 0;  // the Arena entry: the island duel, a solo expedition of one tile (arena_world.h)
     if (choice == 1 || g_arena_world) request[REQ_PLAYERS_CHOICE] = 2;  // Solo + invaders: the game's solo start
     unsigned long long result = ((unsigned long long (*)(char *, char *))(g_base + RVA_FILL_CONTEXT))(self, request);
     request[REQ_PLAYERS_CHOICE] = (char)choice;
