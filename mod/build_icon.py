@@ -5,7 +5,9 @@ facing each other, their swords crossed between them).
     python3 build_icon.py <sblytbnd raw> <tpf raw> <out sblytbnd.dcx> <out tpf.dcx> [four more ...]
     python3 build_icon.py --png <out.png>          just draw the icon
     python3 build_icon.py --blocks <out dir>       icon_<id>.bc7: each icon's encoded blocks, row by
-                                                   row, for the launcher (which has no encoder)
+                                                   row, for the launcher (which has no encoder); also
+                                                   the Arena's map tiles, maptile_m<pack>_<tile>.bc7
+    python3 build_icon.py --png-map <out.png>      just draw the Arena's map tiles
 
 Two sizes are added: the list icon and the large one shown in the description panel.
 
@@ -211,6 +213,65 @@ def draw_swords():
     return img.resize((160, 160), Image.LANCZOS)
 
 
+# --- the Arena's map tiles ---------------------------------------------------------------------------
+# The Arena's map screen packs (launcher build_arena_map): M12 the 1v1 island (m60_42_39_80), M13 the Team Arena
+# (m60_42_39_60). World tile 42_39 lies in MENU_MapTile_L0_01_04 (1 px per metre, x = 128 + local x, y = 128 - local z,
+# row 0 north) and in the south-east quarter of L1_00_02 (0.5 px per metre). arena_map_<name>.png: the tile's top
+# collision height per metre, from our built MSB's assets (0 none, else (height + 20) * 3), 256 x 256, north up.
+# Blocks without land are left out (16 zero bytes: the launcher keeps its sea there); the others are drawn over the
+# sea tile's mean colour (its RGB at alpha 51: the map's blue is the page under the tiles).
+MAP_SEA = (154, 152, 144, 51)
+MAP_TILES = {12: "island", 13: "team"}
+
+
+def draw_arena_map(name, level):
+    src = Image.open(Path(__file__).parent / f"arena_map_{name}.png").load()
+    H = [[src[x, y] / 3 - 20 if src[x, y] else None for x in range(256)] for y in range(256)]
+    if level == 1:                                        # the highest of each 2 x 2, into the south-east quarter
+        half = [[max((v for v in (H[2 * y][2 * x], H[2 * y][2 * x + 1], H[2 * y + 1][2 * x], H[2 * y + 1][2 * x + 1]) if v is not None),
+                     default=None) for x in range(128)] for y in range(128)]
+        H = [[half[y - 128][x - 128] if x >= 128 and y >= 128 else None for x in range(256)] for y in range(256)]
+
+    def z(x, y):
+        v = H[min(max(y, 0), 255)][min(max(x, 0), 255)]
+        return -5.0 if v is None else v
+
+    def land(x, y):
+        return 0 <= x < 256 and 0 <= y < 256 and H[y][x] is not None and H[y][x] > -1.0   # below: under the sea
+
+    out = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    px = out.load()
+    for y in range(256):
+        for x in range(256):
+            if not land(x, y):
+                continue
+            gx, gy = (z(x + 1, y) - z(x - 1, y)) / 2, (z(x, y + 1) - z(x, y - 1)) / 2
+            shade = min(max(1.0 + (-gx + gy) * 0.08, 0.7), 1.25)   # light from the north-west
+            t = min(max((z(x, y) - 4.0) / 6.0, 0.0), 1.0)          # the forts' stone above 4 m
+            rgb = [(g * (1 - t) + st * t) * shade for g, st in zip((150, 134, 96), (178, 172, 156))]
+            if abs(gx) + abs(gy) > 2.5:
+                rgb = [c * 0.6 for c in rgb]                        # steps and walls
+            if not all(land(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                rgb = (78, 62, 42)                                  # the shore
+            px[x, y] = tuple(min(255, int(c)) for c in rgb) + (255,)
+    return out
+
+
+def arena_map_blocks(name, level):
+    img = draw_arena_map(name, level)
+    page = Image.new("RGBA", img.size, MAP_SEA)
+    page.alpha_composite(img)
+    alpha, px = img.getchannel("A").load(), page.load()
+    out = []
+    for by in range(64):
+        for bx in range(64):
+            if not any(alpha[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16)):
+                out.append(bytes(16))
+            else:
+                out.append(bc7_block(tuple(px[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16))))
+    return b"".join(out)
+
+
 # --- BC7 -----------------------------------------------------------------------------------------
 
 _WEIGHTS = (0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64)
@@ -348,6 +409,16 @@ if __name__ == "__main__":
         data = b"".join(bc7_block(tuple(px[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16)))
                         for by in range(40) for bx in range(40))
         Path(sys.argv[2], f"icon_{CHALLENGE_ICON}.bc7").write_bytes(data)
+        for pack, name in MAP_TILES.items():
+            for level, tile in ((0, "L0_01_04"), (1, "L1_00_02")):
+                Path(sys.argv[2], f"maptile_m{pack}_{tile}.bc7").write_bytes(arena_map_blocks(name, level))
+    elif sys.argv[1] == "--png-map":
+        sheet = Image.new("RGBA", (1024, 256), (30, 45, 90, 255))
+        for i, (name, level) in enumerate((("island", 0), ("island", 1), ("team", 0), ("team", 1))):
+            page = Image.new("RGBA", (256, 256), MAP_SEA)
+            page.alpha_composite(draw_arena_map(name, level))
+            sheet.alpha_composite(page, (i % 4 * 256, 0))
+        sheet.save(sys.argv[2])
     elif sys.argv[1] == "--png-swords":
         draw_swords().save(sys.argv[2])
     elif sys.argv[1] == "--png":

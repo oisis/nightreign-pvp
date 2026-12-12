@@ -997,7 +997,7 @@ static void hook_call(unsigned rva_site, unsigned rva_target, void *hook, const 
 // its first three instructions (mov [rsp+8],rbx / [rsp+0x10],rbp / [rsp+0x18],rsi, 15 bytes) and back. On a pair's map
 // it is 6 + pair: the launcher's pack of that pair (both regions; packs 01 / 02 belong to two pairs each).
 static volatile unsigned char g_pack_type = 0xff;
-#define ARENA_MAP_PACK 12  // arena-world: the launcher's sea-only pack (build_arena_map)
+#define ARENA_MAP_PACK 12  // arena-world: the launcher's packs (build_arena_map): M12 the 1v1 island, M13 the Team Arena
 static void map_pack_install(void) {
     static const unsigned char head[15] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
     unsigned char *f = (unsigned char *)g_base + 0xec2cc0, *stub = near_alloc(48);
@@ -3579,9 +3579,9 @@ static unsigned *map_request_hook(unsigned *out, unsigned *request) {
     if (req != 0xa000000) g_pair = !one && gm ? pattern_pair(*(unsigned *)(gm + 0xb4c)) : -1;
     g_two_active = gm && req != 0xa000000 && g_pair >= 0;
     if (req != 0xa000000) g_sb_pair = g_pair;  // kept over the hub request (it may come before the old world's teardown)
-    g_pack_type = g_arena_world && req != 0xa000000 ? ARENA_MAP_PACK : g_two_active ? (unsigned char)(6 + g_pair) : 0xff;  // arena-world: sea only
+    g_pack_type = g_arena_world && req != 0xa000000 ? ARENA_MAP_PACK + !!g_at : g_two_active ? (unsigned char)(6 + g_pair) : 0xff;  // arena-world
     if (gm && req != 0xa000000) logf("map request: pattern %u: %s", *(unsigned *)(gm + 0xb4c), map_name(g_pair));
-    if (g_arena_world && req != 0xa000000) logf("arena-world: map screen pack M%02d (the sea only)", ARENA_MAP_PACK);
+    if (g_arena_world && req != 0xa000000) logf("arena-world: map screen pack M%02d (the %s)", ARENA_MAP_PACK + !!g_at, g_at ? "Team Arena" : "island");
     if (one && gm && req != 0xa000000) {
         logf("one-region (test): map request: pattern %u, map type +b46 %d, region list left as the game's", *(unsigned *)(gm + 0xb4c), (int)(unsigned char)gm[0xb46]);
         return r;
