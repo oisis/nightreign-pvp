@@ -1869,7 +1869,7 @@ static void chr_desc(char *c, char *out, size_t n) {
 #define GOLD_PVP_PCT 88  // 100 / 1.14
 // The hit's damage is taken off HP inside the receive (0x43be60 at 0x43bfde: arena_hp_floor); +0x280 is not final when
 // the receive starts (it is worked out in 0x43d260), so the gold hit is marked here and scaled there.
-static struct { int on, kind, id, weapon; } g_gold_hit;
+static struct { int on, kind, id, weapon, pm; } g_gold_hit;  // pm: the factor in per mille
 static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 300310906}, {300314900, 300317916}, {300405900, 300405921},
                                             {300408900, 300408911}, {300710900, 300710905}, {300810900, 300810911}, {300900200, 300900222},
                                             {301115900, 301115915}, {301202900, 301202901}, {301504900, 301511900}, {301711900, 301711945},
@@ -1878,10 +1878,59 @@ static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 
 static int aw_weapon_valid(unsigned id);
 static char *aw_weapon_row(unsigned id, int *reinforced);
 static int aw_gold_purpled(const char *row);
-static int gold_hit(char *hit, int kind, int id, int *weapon) {
-    *weapon = *(int *)(hit + 0x190);
+static int aw_gold_on(void);
+static unsigned aw_gold_fbase(int weapon);  // the row's base factor in per mille (1000: not a gold row)
+// arena6 (owner: gold still too strong after arena4): in an Arena the weapon's own hits are cut in its row (aw_gold_purple:
+// per-weapon base factor, the flat skill part's reinforce rate 1.8 -> 1.5), so no x 0.88 there; its skill rows get a
+// per-row factor (GOLD_SKILL_PM: the median of the weapon type's generic skills' strongest row against the row's own
+// effective %, the flat part counted as % of the median purple's AR at level 15). Kind 3: logged only.
+static const struct { unsigned lo, hi; unsigned short pm; } GOLD_SKILL_PM[] = {
+    {300214906, 300214907, 802},  // Sword of Night and Flame
+    {300214908, 300214908, 670},  // Sword of Night and Flame
+    {300214925, 300214926, 162},  // Sword of Night and Flame
+    {300314902, 300314904, 284},  // Blasphemous Blade
+    {300314905, 300314905, 967},  // Blasphemous Blade
+    {300317900, 300317900, 580},  // Golden Order Greatsword
+    {300317906, 300317911, 387},  // Golden Order Greatsword
+    {300405910, 300405915, 444},  // Starscourge Greatsword
+    {300405920, 300405921, 688},  // Starscourge Greatsword
+    {300710901, 300710901, 675},  // Eclipse Shotel
+    {301115910, 301115910, 514},  // Marika's Hammer
+    {301115915, 301115915, 867},  // Marika's Hammer
+    {301202900, 301202900, 342},  // Devourer's Scepter
+    {301504925, 301504925, 658},  // Axe of Godrick
+    {302006904, 302006904, 894},  // Giant's Red Braid
+    {302106900, 302106900, 652},  // Grafted Dragon
+    {302106902, 302106902, 163},  // Grafted Dragon
+    {302106903, 302106906, 752},  // Grafted Dragon
+    {302106910, 302106910, 978},  // Grafted Dragon
+    {302305900, 302305900, 928},  // Axe of Godfrey
+    {302305908, 302305908, 619},  // Axe of Godfrey
+    {302305938, 302305938, 684},  // Axe of Godfrey
+    {302305940, 302305940, 788},  // Axe of Godfrey
+    {303400000, 303400000, 435},  // Bolt of Gransax
+    {303400001, 303400001, 343},  // Bolt of Gransax
+    {303400605, 303400605, 688},  // Ruins Greatsword
+    {303400900, 303400900, 786},  // Bastard's Stars
+    {303401200, 303401200, 541},  // Dragon King's Cragblade
+    {303401202, 303401202, 718},  // Dragon King's Cragblade
+};
+static unsigned gold_skill_pm(int id) {
+    for (unsigned i = 0; i < sizeof GOLD_SKILL_PM / sizeof *GOLD_SKILL_PM; i++)
+        if ((unsigned)id >= GOLD_SKILL_PM[i].lo && (unsigned)id <= GOLD_SKILL_PM[i].hi) return GOLD_SKILL_PM[i].pm;
+    return 1000;
+}
+static int gold_hit(char *hit, int kind, int id, int *weapon, int *pm) {
+    *weapon = *(int *)(hit + 0x190), *pm = GOLD_PVP_PCT * 10;
     char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
-    if (row && aw_gold_purpled(row)) return 0;  // the Arena: its base attack is already purple (aw_gold_purple), every hit
+    if (aw_gold_on()) {
+        unsigned s = kind == 1 ? gold_skill_pm(id) : 1000;
+        if (s < 1000) return *pm = (int)s, 2;
+        int gold_skill = 0;
+        for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
+            gold_skill |= (unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1];
+        return (row && aw_gold_purpled(row)) || gold_skill ? (*pm = 1000, 3) : 0;
+    }
     if (row && (unsigned char)row[0x240] == 3) return 1;
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
@@ -1940,8 +1989,8 @@ static void player_hit_hook(char *module, long long *attacker, char *hit) {
     int n = g_settings[S_ULT_PVP], d0 = pvp ? *(int *)(hit + 0x280) : 0, hp0 = pvp ? chr_hp(victim) : 0;
     float f0 = pvp ? *(float *)(hit + 0x144) : 0;
     if (ult && n > 0 && n != 100) *(int *)(hit + 0x280) = (int)((long long)d0 * n / 100), *(float *)(hit + 0x144) = f0 * (float)n / 100.0f;
-    int weapon = -1, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon) : 0;
-    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon;  // arena_hp_floor scales the HP change
+    int weapon = -1, pm = 1000, gold = pvp && !ult && chr_is_player(att) ? gold_hit(hit, kind, id, &weapon, &pm) : 0;
+    if (gold) g_gold_hit.on = 1, g_gold_hit.kind = gold, g_gold_hit.id = id, g_gold_hit.weapon = weapon, g_gold_hit.pm = pm;  // arena_hp_floor scales the HP change
     int dk = hit && victim && att && att != victim ? *(int *)(hit + 0x44) : -1, did = dk >= 0 ? *(int *)(hit + 0x40) : -1;
     const char *dkind = dk >= 0 && (chr_is_player(att) || companion_npc(att)) ? skill_row_kind(dk, did, att) : NULL;
     int dhp = dkind ? chr_hp(victim) : 0, dd = dkind ? *(int *)(hit + 0x280) : 0;
@@ -2260,7 +2309,15 @@ static char *mark_find_hook(void *wcm, unsigned *handle) {
 // the Arena's noDead (every Arena and the hub duel), a hit that would take HP below 1 takes it to 1: the round is lost
 // at HP 1 at once (the duel / team check), no death, no revive.
 static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, unsigned long long b, float c, float e, unsigned long long f) {
-    if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
+    if (g_gold_hit.on && d < 0 && aw_gold_on()) {  // arena6: in an Arena, every hit logged (the first 80)
+        static int lines;
+        int d0 = d;
+        d = (int)((long long)d * g_gold_hit.pm / 1000);
+        if (lines < 80)
+            lines++, logf("gold arena: weapon %d, AtkParam %d (%s): damage %d -> %d (x %u / 1000 here; the row's AR already x %u / 1000, so about %d "
+                          "before both)", g_gold_hit.weapon, g_gold_hit.id, g_gold_hit.kind == 2 ? "a gold skill row" : "the gold weapon or its skill", -d0, -d,
+                          (unsigned)g_gold_hit.pm, aw_gold_fbase(g_gold_hit.weapon), (int)(-d0 * 1000LL / aw_gold_fbase(g_gold_hit.weapon)));
+    } else if (g_gold_hit.on && d < 0) {  // a gold weapon's hit on a player of the other side (player_hit_hook)
         int d0 = d;
         d = (int)((long long)d * GOLD_PVP_PCT / 100);
         static unsigned seen[200];

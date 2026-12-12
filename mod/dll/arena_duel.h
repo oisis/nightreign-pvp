@@ -191,6 +191,37 @@ static char *g_aw_gold_rows[AW_GOLD_COUNT];  // rows set to purple (NULL: not ch
 // cut no longer applies to these rows there (gold_hit). Back with the rarity.
 static const unsigned short AW_GOLD_ATK[5] = {0xc8, 0xca, 0xcc, 0xce, 0x18c};
 static unsigned short g_aw_gold_atk[AW_GOLD_COUNT][5];
+// arena6 (owner: still too strong): the factor per weapon instead of 100 / 114, so its AR (level 15 heroes' stats, the
+// ER formula with CalcCorrectGraph / AttackElementCorrectParam) is the median tier-2 purple's of its weapon type,
+// capped at 1000 (Mohgwyn, the scepter: below the median already). And the gold reinforce rows 400 / 3400 (only these
+// 34 weapons) take the flat part of their skills (isAddBaseAtk) at baseAtkRate 1.8 where a purple's row has 1.5.
+#define REINFORCE_BASE_ATK_RATE 0x7c  // ReinforceParamWeapon baseAtkRate (f32; rows 300 1.5, 400 / 3400 1.8 in the regulation)
+static const unsigned short AW_GOLD_FBASE[AW_GOLD_COUNT] = {843, 984, 849, 854, 851, 866, 849, 882, 871, 845, 869, 859, 908, 805, 820, 821, 795, 843, 843, 842, 1000, 807, 803, 838, 1000, 1000, 963, 843, 851, 805, 820, 843, 842, 838};
+static unsigned aw_gold_fbase(int weapon) {
+    for (unsigned i = 0; i < AW_GOLD_COUNT; i++)
+        if ((unsigned)weapon == AW_GOLD_IDS[i] && g_aw_gold_rows[i]) return AW_GOLD_FBASE[i];
+    return 1000;
+}
+static int aw_gold_on(void) {
+    for (unsigned i = 0; i < AW_GOLD_COUNT; i++)
+        if (g_aw_gold_rows[i]) return 1;
+    return 0;
+}
+static float g_aw_gold_rate[2];  // the reinforce rows' baseAtkRate before (0: not changed)
+static void aw_gold_rate(int on) {
+    static const int ROWS[2] = {400, 3400};
+    char *f = df_param_with("REINFORCE_PARAM_WEAPON_ST", 400);
+    for (int i = 0; i < 2; i++) {
+        char *r = f ? df_param_row(f, ROWS[i]) : NULL;
+        if (!r || IsBadWritePtr(r + REINFORCE_BASE_ATK_RATE, 4)) continue;
+        float *v = (float *)(r + REINFORCE_BASE_ATK_RATE);
+        if (on && *v > 1.5f) {  // again after a param reload
+            if (!g_aw_gold_rate[i]) g_aw_gold_rate[i] = *v;
+            logf("arena-world: reinforce row %d: baseAtkRate %.2f -> 1.50", ROWS[i], *v), *v = 1.5f;
+        }
+        if (!on && g_aw_gold_rate[i]) *v = g_aw_gold_rate[i], g_aw_gold_rate[i] = 0, logf("arena-world: reinforce row %d: baseAtkRate back to %.2f", ROWS[i], *v);
+    }
+}
 static int aw_gold_purpled(const char *row) {
     for (unsigned i = 0; row && i < AW_GOLD_COUNT; i++)
         if (g_aw_gold_rows[i] == row) return 1;
@@ -205,7 +236,7 @@ static void aw_gold_purple(int on, const char *why) {
             row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
             for (int k = 0; k < 5; k++) {
                 unsigned short *a = (unsigned short *)(row + AW_GOLD_ATK[k]);
-                g_aw_gold_atk[i][k] = *a, *a = (unsigned short)((*a * 100 + 57) / 114);
+                g_aw_gold_atk[i][k] = *a, *a = (unsigned short)((*a * AW_GOLD_FBASE[i] + 500) / 1000);
             }
         }
         if (!on && (unsigned char)row[0x240] == 2) {
@@ -214,7 +245,8 @@ static void aw_gold_purple(int on, const char *why) {
         }
         if (!on) g_aw_gold_rows[i] = NULL;
     }
-    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "purple (rarity 3 -> 2, base attack x 100 / 114)" : "gold again (rarity 2 -> 3, base attack back)");
+    aw_gold_rate(on);
+    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "purple (rarity 3 -> 2, base attack x the weapon's factor)" : "gold again (rarity 2 -> 3, base attack back)");
 }
 // refresh 0: in a map load (no live character); 1: a reset / round; 2: the check every second (arena4, owner: weapons
 // from the chests too), logged only when it changes a level
