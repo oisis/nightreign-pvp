@@ -997,7 +997,7 @@ static void hook_call(unsigned rva_site, unsigned rva_target, void *hook, const 
 // its first three instructions (mov [rsp+8],rbx / [rsp+0x10],rbp / [rsp+0x18],rsi, 15 bytes) and back. On a pair's map
 // it is 6 + pair: the launcher's pack of that pair (both regions; packs 01 / 02 belong to two pairs each).
 static volatile unsigned char g_pack_type = 0xff;
-#define ARENA_MAP_PACK 12  // arena-world: the launcher's sea-only pack (build_arena_map)
+#define ARENA_MAP_PACK 12  // arena-world: the launcher's packs (build_arena_map): M12 the 1v1 island, M13 the Team Arena
 static void map_pack_install(void) {
     static const unsigned char head[15] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
     unsigned char *f = (unsigned char *)g_base + 0xec2cc0, *stub = near_alloc(48);
@@ -1865,10 +1865,11 @@ static const unsigned GOLD_AOW_ROWS[][2] = {{300214900, 300214931}, {300307000, 
                                             {303400600, 303400605}, {303400900, 303400990}, {303401200, 303401202}};
 static int aw_weapon_valid(unsigned id);
 static char *aw_weapon_row(unsigned id, int *reinforced);
+static int aw_gold_purpled(const char *row);
 static int gold_hit(char *hit, int kind, int id, int *weapon) {
     *weapon = *(int *)(hit + 0x190);
     char *row = aw_weapon_valid((unsigned)*weapon) ? aw_weapon_row((unsigned)*weapon, NULL) : NULL;
-    if (row && (unsigned char)row[0x240] == 3) return 1;
+    if (row && ((unsigned char)row[0x240] == 3 || aw_gold_purpled(row))) return 1;  // gold, or gold shown purple in the Arena
     for (unsigned i = 0; kind == 1 && i < sizeof GOLD_AOW_ROWS / sizeof *GOLD_AOW_ROWS; i++)
         if ((unsigned)id >= GOLD_AOW_ROWS[i][0] && (unsigned)id <= GOLD_AOW_ROWS[i][1]) return 2;
     return 0;
@@ -2281,7 +2282,88 @@ static void diag_ult_gain(char *ult, float amount) {
         lines++, logf("diag ult: a hit's gain %.2f: gauge %.1f -> %.1f of %.1f (flags +0x30 %02x +0x31 %02x)", amount, before, *(float *)(ult + 0x14),
                       *(float *)(ult + 0x18), (unsigned char)ult[0x30], (unsigned char)ult[0x31]);
 }
+// Stamina near an opponent (arena1, owner: stamina is free out of combat; it should be used with an opposing player
+// within ~40 m). The game frees it in a per-frame WorldChrMan task, 0x140521df0: the local player's data module +0x189
+// bit 0 (0x140427ef0) = !"in battle", read at 0x140521e86 from CSSound [0x143c2a3b0] by 0x140ef1a50 (the battle music's
+// state, [[snd+0x310]+4], set from the enemies' AI: a remote player never sets it). The stamina setter 0x140427f00 drops
+// a cost (r8b 0: actions, HKS, SpEffects) while that bit is set. So that call answers "in battle" while a player of the
+// other side (our team SpEffect on one of the two) is within STAMINA_OPPONENT_M; the music is not touched. Positions
+// from 0x3d0fd0: one frame for every character on a machine (its origin moves with the loaded area: arena1 Deck log,
+// arena-tile 72/62 was -440/1086 and a second later 0/6 in it), so compared directly.
+#define STAMINA_OPPONENT_M 40.0f
+static int opponent_near(float r) {
+    char *wcm = *(char **)(g_base + 0x3c0f0a8), *me = wcm ? *(char **)(wcm + 0x174e8) : NULL;
+    if (!me || IsBadReadPtr(me, 0x200)) return 0;
+    int my = our_speffect_active(me) == 1;
+    void **set = (void **)(wcm + 0x9a40);
+    if (IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return 0;
+    void **vt = *(void ***)set;
+    _Alignas(16) float a[4], b[4];
+    ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(me, a);
+    for (int i = 0, n = ((int (*)(void *))vt[0])(set); i < n && i < 8; i++) {
+        char *c = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)i);
+        if (!c || c == me || IsBadReadPtr(c, 0x200) || !chr_is_player(c) || (our_speffect_active(c) == 1) == my || chr_hp(c) <= 0) continue;
+        ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(c, b);
+        float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d2 = dx * dx + dy * dy + dz * dz;
+        static int lines;
+        if (lines < 20 && d2 < 4 * r * r)
+            lines++, logf("stamina: an opponent at %.1f m (blocks %08x / %08x)", __builtin_sqrtf(d2), *(unsigned *)(me + 0x38), *(unsigned *)(c + 0x38));
+        if (d2 < r * r) return 1;
+    }
+    return 0;
+}
+static char stamina_battle_hook(void *snd) {
+    char r = ((char (*)(void *))(g_base + 0xef1a50))(snd);
+    return r ? r : (char)opponent_near(STAMINA_OPPONENT_M);
+}
+// Arena chests (arena2, owner: they open, nothing drops). An opened treasure box (CSObjActTreasureBoxState, update
+// 0x1405d83e0) asks the session at 0x1405d847d (0x140df0e50(session manager [0x143c21ec8], &map block)) whether the
+// chest's block is ours: in a session (lobby state 3 or 6) only a block in the "owned by me" set drops its lot
+// (0x140576f00 -> the ItemLot chain, 0x14056a5b0); no session: always. The Arena opens a host session at once, and its
+// tile (m60_42_39 variant 6 / 8) is owned by nobody, so no chest ever dropped. In an Arena world the host's machine
+// drops for its tile (the game hands map items to the members itself); a joiner's stays the game's answer.
+static unsigned char chest_owner_hook(char *sm, unsigned *block) {
+    unsigned char r = ((unsigned char (*)(char *, unsigned *))(g_base + 0xdf0e50))(sm, block);
+    int arena = g_arena_world && block && (*block >> 8) == 0x3c2a27u;
+    if (!r && arena && g_aw_role != 2) r = 1;
+    static int lines;
+    if (arena && lines < 60) lines++, logf("arena chests: a chest on block %08x opened: %s", *block, r ? "its lot drops here" : "not dropped here (the game's owner check)");
+    return r;
+}
+// The result screen's map (ResultMapViewParts, constructor 0x140a5ac30) centres on the middle of its bounds rect, the
+// whole 1536 px frame (0x140ad0920), at the default zoom of MenuCommonParam[0] (model +0x1b0 slider t, +0x1b4 min,
+// +0x1b8 max; scale = min + (max - min) t^2, 0x140ad9890). After an Arena (arena2, owner): the bounds become a box
+// round the arena (L0 frame px = (gx - 41) 256 + 128 + x, (40 - gz) 256 + 128 - z for tile 42_39), so the constructor's
+// centring and the cursor / scroll clamps keep the view on it; the zoom goes in. Both calls are the Result
+// constructor's own (the map screen and the compass build theirs elsewhere); the model is set up anew for each result.
+#define RESULT_ARENA_R    100.0f
+#define RESULT_ARENA_ZOOM 2.0f
+static void *result_zoom_hook(char *ctl, void *elem, char *model) {
+    if (g_arena_world && model) {
+        float mn = *(float *)(model + 0x1b4), mx = *(float *)(model + 0x1b8), z = RESULT_ARENA_ZOOM;
+        if (mx > mn) {
+            z = z < mn ? mn : z > mx ? mx : z;
+            *(float *)(model + 0x1b0) = __builtin_sqrtf((z - mn) / (mx - mn));
+            logf("result map: zoom %.2f (the model's %.2f..%.2f)", z, mn, mx);
+        }
+    }
+    return ((void *(*)(char *, void *, char *))(g_base + 0xad9890))(ctl, elem, model);
+}
+static void *result_view_hook(char *view, void *lay, float *rect, char *model, void *zc, unsigned type) {
+    void *r = ((void *(*)(char *, void *, float *, char *, void *, unsigned))(g_base + 0xacfab0))(view, lay, rect, model, zc, type);
+    if (g_arena_world && view) {
+        float ax = g_at ? 402.0f : 286.0f, ay = g_at ? 364.0f : 286.0f, *b = (float *)(view + 0x268), *m = (float *)(view + 0x258);
+        logf("result map: bounds %.0f %.0f %.0f %.0f -> round the %s (%.0f, %.0f) (mask %.0f %.0f %.0f %.0f)", b[0], b[1], b[2], b[3],
+             g_at ? "Team Arena" : "island", ax, ay, m[0], m[1], m[2], m[3]);
+        b[0] = ax - RESULT_ARENA_R, b[1] = ay - RESULT_ARENA_R, b[2] = ax + RESULT_ARENA_R, b[3] = ay + RESULT_ARENA_R;
+    }
+    return r;
+}
 static void diag_teams6_install(void) {
+    hook_call(0xa5ad0b, 0xad9890, (void *)result_zoom_hook, "result map: zoom on the Arena");
+    hook_call(0xa5ad67, 0xacfab0, (void *)result_view_hook, "result map: centred on the Arena");
+    hook_call(0x5d847d, 0xdf0e50, (void *)chest_owner_hook, "arena chests: the treasure box's owner check");
+    hook_call(0x521e86, 0xef1a50, (void *)stamina_battle_hook, "stamina: an opponent near counts as battle");
     hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
     hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
     hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
@@ -3539,9 +3621,9 @@ static unsigned *map_request_hook(unsigned *out, unsigned *request) {
     if (req != 0xa000000) g_pair = !one && gm ? pattern_pair(*(unsigned *)(gm + 0xb4c)) : -1;
     g_two_active = gm && req != 0xa000000 && g_pair >= 0;
     if (req != 0xa000000) g_sb_pair = g_pair;  // kept over the hub request (it may come before the old world's teardown)
-    g_pack_type = g_arena_world && req != 0xa000000 ? ARENA_MAP_PACK : g_two_active ? (unsigned char)(6 + g_pair) : 0xff;  // arena-world: sea only
+    g_pack_type = g_arena_world && req != 0xa000000 ? ARENA_MAP_PACK + !!g_at : g_two_active ? (unsigned char)(6 + g_pair) : 0xff;  // arena-world
     if (gm && req != 0xa000000) logf("map request: pattern %u: %s", *(unsigned *)(gm + 0xb4c), map_name(g_pair));
-    if (g_arena_world && req != 0xa000000) logf("arena-world: map screen pack M%02d (the sea only)", ARENA_MAP_PACK);
+    if (g_arena_world && req != 0xa000000) logf("arena-world: map screen pack M%02d (the %s)", ARENA_MAP_PACK + !!g_at, g_at ? "Team Arena" : "island");
     if (one && gm && req != 0xa000000) {
         logf("one-region (test): map request: pattern %u, map type +b46 %d, region list left as the game's", *(unsigned *)(gm + 0xb4c), (int)(unsigned char)gm[0xb46]);
         return r;
@@ -7632,6 +7714,8 @@ static void host_expedition(int step) {
 #include "overlay.h"
 #include "capacity.h"
 #include "day_flow.h"
+static void at_reset(void);        // arena_team.h: one Team Arena match's state
+static void aw_entry_reset(void);  // arena_duel.h: the waits of a new Arena world
 #include "arena_world.h"
 #include "aow_shop.h"
 #include "voice.h"
@@ -8367,6 +8451,7 @@ static unsigned long long fill_context_hook(char *self, char *request) {
     // Same rule as the button's label: the entry under the cursor. If the dialog cannot be read,
     // fall back on the chosen rows, where the game itself looks at the last one for its special row.
     int row = cursor_row(g_dialog);
+    g_dialog = NULL;  // the menu closes after a start request: its dialog is not read again (see cursor_row)
     if (row < 0) row = count && count <= 64 ? (int)begin[count - 1] : -1;
     int invasion = row == INVASION_ROW, summon = row == SUMMON_ROW, arena = row == ARENA_ROW, team = arena ? g_arena_type : 0,
         ours = invasion || summon || arena;
@@ -8457,12 +8542,17 @@ static void hook_offline_check(void) {
 #define DIALOG_GRID        0xff0
 #define DIALOG_ITEM_LIST   0x19a0
 #define RVA_GRID_CURSOR    0x781a50  // int (GridControl*): index of the entry under the cursor
+// arena1 crash (Deck 17:27:20, a third Arena entry): the dialog is gone once the menu closes; the SingleStart safety
+// net read the old pointer after our own Arena start, its memory reused (item list vtable slot 5 = 0: a call to 0).
+// So the pointer is dropped at the start request (fill_context_hook) and the list's vtable must be the one seen when
+// the label was built.
 static char *g_dialog;  // the dialog the label was last built for
+static void **g_dialog_list_vt;
 static int cursor_row(char *dialog) {  // the row id under the cursor, -1 if it cannot be read
     if (!dialog || IsBadReadPtr(dialog + DIALOG_ITEM_LIST, 8)) return -1;
     char *list = dialog + DIALOG_ITEM_LIST;
     void **vt = *(void ***)list;
-    if (IsBadReadPtr(vt, 6 * 8)) return -1;
+    if (IsBadReadPtr(vt, 6 * 8) || vt != g_dialog_list_vt || !vt[5]) return -1;
     int index = ((int (*)(void *))(g_base + RVA_GRID_CURSOR))(dialog + DIALOG_GRID);
     char *begin = *(char **)(list + 0x10), *end = *(char **)(list + 0x18);
     if (index < 0 || !begin || end < begin || index >= (end - begin) / 0x28) return -1;
@@ -8475,6 +8565,7 @@ static int cursor_on_invasion(char *dialog) {
 }
 static void *button_text_hook(void *out, int id, char *dialog) {
     g_dialog = dialog;
+    g_dialog_list_vt = dialog && !IsBadReadPtr(dialog + DIALOG_ITEM_LIST, 8) ? *(void ***)(dialog + DIALOG_ITEM_LIST) : NULL;
     int row = cursor_row(dialog);
     if (row == INVASION_ROW) id = g_searching ? TEXT_CANCEL_INVASION : TEXT_BEGIN_INVASION;
     else if (row == SUMMON_ROW) id = g_party && g_summon_only ? TEXT_CANCEL_SUMMON : TEXT_BEGIN_SUMMON;

@@ -1,10 +1,13 @@
-"""Target list icons for the "Invasion" entry (blue players, the invader in front red) and the "Play as a
-summon" entry (orange players, the summon in front blue).
+"""Target list icons for the "Invasion" entry (blue players, the invader in front red), the "Play as a
+summon" entry (orange players, the summon in front blue) and the "Arena" entry (a blue and a red fighter
+facing each other, their swords crossed between them).
 
     python3 build_icon.py <sblytbnd raw> <tpf raw> <out sblytbnd.dcx> <out tpf.dcx> [four more ...]
     python3 build_icon.py --png <out.png>          just draw the icon
     python3 build_icon.py --blocks <out dir>       icon_<id>.bc7: each icon's encoded blocks, row by
-                                                   row, for the launcher (which has no encoder)
+                                                   row, for the launcher (which has no encoder); also
+                                                   the Arena's map tiles, maptile_m<pack>_<tile>.bc7
+    python3 build_icon.py --png-map <out.png>      just draw the Arena's map tiles
 
 Two sizes are added: the list icon and the large one shown in the description panel.
 
@@ -29,7 +32,8 @@ from fsformats import bnd4_read, bnd4_replace, dcx_write_deflate
 # id: (side, scheme). The list icon takes the Nightlord icon size, the large one (description panel)
 # the Nightlords' large size (41820...); ids after the game's 41800-41812.
 ICONS = {41813: (248, "invasion"), 41814: (460, "invasion"),   # "Invasion"
-         41815: (248, "summon"), 41816: (460, "summon")}       # "Play as a summon"
+         41815: (248, "summon"), 41816: (460, "summon"),       # "Play as a summon"
+         41817: (248, "arena"), 41818: (460, "arena")}         # "Arena"
 ATLAS = "SB_MenuIcon_DLC01_0"
 DDS_HEADER = 148         # "DDS " + header + DX10 extension
 
@@ -98,8 +102,82 @@ def draw_master(scheme="invasion"):
     return rgb
 
 
+@lru_cache(maxsize=None)
+def draw_arena_master():
+    """The Arena icon at 4x: the same medallion, a blue fighter on the left and a red one on the right standing
+    face to face, each raising a sword so that the two blades cross in the air between them."""
+    k = 4
+    n = 248 * k
+    c = n // 2
+
+    def disc(radius, blur=0):
+        m = Image.new("L", (n, n), 0)
+        ImageDraw.Draw(m).ellipse((c - radius, c - radius, c + radius, c + radius), fill=255)
+        return m.filter(ImageFilter.GaussianBlur(blur)) if blur else m
+
+    def flat(colour):
+        return Image.new("RGBA", (n, n), colour)
+
+    def fighter(x, facing):
+        """Mask of a standing hooded fighter seen from the side, at icon x, facing +1 (right) or -1 (left)."""
+        m = Image.new("L", (n, n), 0)
+        d = ImageDraw.Draw(m)
+        def P(px, py):
+            return ((x + facing * px) * k, py * k)
+        d.ellipse((P(-13, 0)[0] if facing > 0 else P(13, 0)[0], 70 * k, (P(13, 0)[0] if facing > 0 else P(-13, 0)[0]), 96 * k), fill=255)  # head
+        d.polygon([P(-16, 98), P(14, 98), P(22, 150), P(-22, 150)], fill=255)                                # torso
+        d.polygon([P(-20, 148), P(-4, 148), P(-14, 198), P(-28, 198)], fill=255)                             # back leg
+        d.polygon([P(0, 148), P(18, 148), P(30, 198), P(14, 198)], fill=255)                                 # front leg
+        d.polygon([P(4, 104), P(16, 100), P(38, 84), P(44, 92), P(20, 116)], fill=255)                       # sword arm
+        return m
+
+    def sword(x, facing):
+        """Mask of a blade held up and forward from the fighter's hand, tip over the medallion's centre."""
+        m = Image.new("L", (n, n), 0)
+        d = ImageDraw.Draw(m)
+        hx, hy = x + facing * 41, 88                       # hand
+        tx, ty = c / k + facing * 30, 38                   # tip past the centre: the blades cross
+        dx, dy = tx - hx, ty - hy
+        ln = (dx * dx + dy * dy) ** 0.5
+        nx, ny = -dy / ln, dx / ln
+        w = 4.5
+        d.polygon([((hx + nx * w) * k, (hy + ny * w) * k), ((tx + nx * 1.5) * k, (ty + ny * 1.5) * k),
+                   ((tx - nx * 1.5) * k, (ty - ny * 1.5) * k), ((hx - nx * w) * k, (hy - ny * w) * k)], fill=255)
+        gx, gy = hx + dx / ln * 6, hy + dy / ln * 6        # guard across the blade
+        d.line(((gx + nx * 12) * k, (gy + ny * 12) * k, (gx - nx * 12) * k, (gy - ny * 12) * k), fill=255, width=6 * k)
+        return m
+
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    r = 118 * k
+    img.paste(flat((7, 12, 30, 255)), mask=disc(r))                           # medallion
+    img.paste(flat((24, 48, 110, 255)), mask=ImageChops.multiply(disc(r), disc(70 * k, 34 * k)))
+    blue = ((150, 200, 255), (40, 110, 255), (25, 70, 175))
+    red = ((255, 150, 140), (255, 40, 40), (170, 22, 22))
+    for x, facing, (colour, halo, fill) in ((62, 1, blue), (186, -1, red)):
+        blade = sword(x, facing)
+        glow = blade.filter(ImageFilter.MaxFilter(4 * k + 1)).filter(ImageFilter.GaussianBlur(3 * k))
+        img.paste(flat(halo + (255,)), mask=glow.point(lambda v: v * 2 // 3))
+        img.paste(flat((205, 210, 220, 255)), mask=blade)
+        body = fighter(x, facing)
+        edge = ImageChops.subtract(body, body.filter(ImageFilter.MinFilter(4 * k + 1)))
+        img.paste(flat(fill + (255,)), mask=body)
+        glow = edge.filter(ImageFilter.GaussianBlur(3 * k)).point(lambda v: min(255, v * 2))
+        img.paste(flat(halo + (255,)), mask=ImageChops.multiply(glow, body.filter(ImageFilter.MaxFilter(8 * k + 1))))
+        img.paste(flat(colour + (255,)), mask=edge)
+
+    out = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    out.paste(img, mask=disc(r))                                              # clip to the medallion
+    rim = ImageChops.subtract(disc(r), disc(r - 6 * k))
+    out.paste(flat((58, 74, 112, 255)), mask=rim)
+    inner = ImageChops.subtract(disc(r - 9 * k), disc(r - 11 * k))
+    out.paste(flat((40, 80, 170, 255)), mask=inner)
+    rgb = ImageEnhance.Brightness(ImageEnhance.Color(out.convert("RGB")).enhance(0.6)).enhance(0.72)
+    rgb.putalpha(out.getchannel("A"))
+    return rgb
+
+
 def draw_icon(size, scheme="invasion"):
-    return draw_master(scheme).resize((size, size), Image.LANCZOS)
+    return (draw_arena_master() if scheme == "arena" else draw_master(scheme)).resize((size, size), Image.LANCZOS)
 
 
 CHALLENGE_ICON = 21990   # item icon of "Challenge the Night" (goods 1291), 160 x 160 like the game's item icons
@@ -133,6 +211,65 @@ def draw_swords():
         steel = Image.merge("RGB", [shade.point(lambda v: 150 + v * 90 // 255)] * 3).convert("RGBA")
         img.paste(steel, mask=inner)
     return img.resize((160, 160), Image.LANCZOS)
+
+
+# --- the Arena's map tiles ---------------------------------------------------------------------------
+# The Arena's map screen packs (launcher build_arena_map): M12 the 1v1 island (m60_42_39_80), M13 the Team Arena
+# (m60_42_39_60). World tile 42_39 lies in MENU_MapTile_L0_01_04 (1 px per metre, x = 128 + local x, y = 128 - local z,
+# row 0 north) and in the south-east quarter of L1_00_02 (0.5 px per metre). arena_map_<name>.png: the tile's top
+# collision height per metre, from our built MSB's assets (0 none, else (height + 20) * 3), 256 x 256, north up.
+# Blocks without land are left out (16 zero bytes: the launcher keeps its sea there); the others are drawn over the
+# sea tile's mean colour (its RGB at alpha 51: the map's blue is the page under the tiles).
+MAP_SEA = (154, 152, 144, 51)
+MAP_TILES = {12: "island", 13: "team"}
+
+
+def draw_arena_map(name, level):
+    src = Image.open(Path(__file__).parent / f"arena_map_{name}.png").load()
+    H = [[src[x, y] / 3 - 20 if src[x, y] else None for x in range(256)] for y in range(256)]
+    if level == 1:                                        # the highest of each 2 x 2, into the south-east quarter
+        half = [[max((v for v in (H[2 * y][2 * x], H[2 * y][2 * x + 1], H[2 * y + 1][2 * x], H[2 * y + 1][2 * x + 1]) if v is not None),
+                     default=None) for x in range(128)] for y in range(128)]
+        H = [[half[y - 128][x - 128] if x >= 128 and y >= 128 else None for x in range(256)] for y in range(256)]
+
+    def z(x, y):
+        v = H[min(max(y, 0), 255)][min(max(x, 0), 255)]
+        return -5.0 if v is None else v
+
+    def land(x, y):
+        return 0 <= x < 256 and 0 <= y < 256 and H[y][x] is not None and H[y][x] > -1.0   # below: under the sea
+
+    out = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    px = out.load()
+    for y in range(256):
+        for x in range(256):
+            if not land(x, y):
+                continue
+            gx, gy = (z(x + 1, y) - z(x - 1, y)) / 2, (z(x, y + 1) - z(x, y - 1)) / 2
+            shade = min(max(1.0 + (-gx + gy) * 0.08, 0.7), 1.25)   # light from the north-west
+            t = min(max((z(x, y) - 4.0) / 6.0, 0.0), 1.0)          # the forts' stone above 4 m
+            rgb = [(g * (1 - t) + st * t) * shade for g, st in zip((150, 134, 96), (178, 172, 156))]
+            if abs(gx) + abs(gy) > 2.5:
+                rgb = [c * 0.6 for c in rgb]                        # steps and walls
+            if not all(land(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                rgb = (78, 62, 42)                                  # the shore
+            px[x, y] = tuple(min(255, int(c)) for c in rgb) + (255,)
+    return out
+
+
+def arena_map_blocks(name, level):
+    img = draw_arena_map(name, level)
+    page = Image.new("RGBA", img.size, MAP_SEA)
+    page.alpha_composite(img)
+    alpha, px = img.getchannel("A").load(), page.load()
+    out = []
+    for by in range(64):
+        for bx in range(64):
+            if not any(alpha[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16)):
+                out.append(bytes(16))
+            else:
+                out.append(bc7_block(tuple(px[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16))))
+    return b"".join(out)
 
 
 # --- BC7 -----------------------------------------------------------------------------------------
@@ -272,6 +409,16 @@ if __name__ == "__main__":
         data = b"".join(bc7_block(tuple(px[bx * 4 + i % 4, by * 4 + i // 4] for i in range(16)))
                         for by in range(40) for bx in range(40))
         Path(sys.argv[2], f"icon_{CHALLENGE_ICON}.bc7").write_bytes(data)
+        for pack, name in MAP_TILES.items():
+            for level, tile in ((0, "L0_01_04"), (1, "L1_00_02")):
+                Path(sys.argv[2], f"maptile_m{pack}_{tile}.bc7").write_bytes(arena_map_blocks(name, level))
+    elif sys.argv[1] == "--png-map":
+        sheet = Image.new("RGBA", (1024, 256), (30, 45, 90, 255))
+        for i, (name, level) in enumerate((("island", 0), ("island", 1), ("team", 0), ("team", 1))):
+            page = Image.new("RGBA", (256, 256), MAP_SEA)
+            page.alpha_composite(draw_arena_map(name, level))
+            sheet.alpha_composite(page, (i % 4 * 256, 0))
+        sheet.save(sys.argv[2])
     elif sys.argv[1] == "--png-swords":
         draw_swords().save(sys.argv[2])
     elif sys.argv[1] == "--png":

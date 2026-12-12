@@ -27,9 +27,9 @@ objcopy --remove-section .note.gnu.property "$D/linux/cli"
   "$L/win.c" "$L/core.c" "$O/zstd-windows.obj" -lole32 -lshell32 -ladvapi32 -lgdi32
 "$ZIG" cc -target x86_64-windows-gnu -O2 "$VER" -o "$D/windows/cli.exe" "$L/cli.c" "$L/core.c" "$O/zstd-windows.obj" -ladvapi32
 
-# What the launcher ships besides itself: the client DLL, our icons, and (Linux) the Oodle helper.
+# What the launcher ships besides itself: the client DLL, our icons and Arena map tiles, and (Linux) the Oodle helper.
 for d in linux windows; do
-  cp "$W/build/native/invasion.dll" "$W"/build-launcher-data/icon_*.bc7 "$D/$d/data/"
+  cp "$W/build/native/invasion.dll" "$W"/build-launcher-data/icon_*.bc7 "$W"/build-launcher-data/maptile_*.bc7 "$D/$d/data/"
 done
 cp "$W/build/unkrak.exe" "$D/linux/data/"
 echo "launcher built in $D/linux and $D/windows"

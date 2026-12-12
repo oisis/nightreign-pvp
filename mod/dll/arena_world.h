@@ -32,6 +32,9 @@ static int aw_duel_fell(char *me);   // arena_duel.h: 1 = off the island in a du
 static void aw_duel_left(void);      // arena_duel.h: the island expedition is over for this machine
 static void aw_level15(const char *why);
 static void aw_hub_restore_frame(void);  // arena_duel.h: the hub's loadout back after the Arena
+static void aw_pouch_refill(const char *why);  // arena_duel.h: the lent goods as at the Arena entry
+static void arena_refill(char *me);           // hub_arena.h: HP and FP full
+static void arena_fade(float ratio, float time, int freeze, const char *why);  // hub_arena.h
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
@@ -147,6 +150,7 @@ static void arena_world_frame(int in_exped) {
     }
     if (!g_arena_world) return;
     if (!was) was = 1, g_aw_state = 0, g_aw_next = 0, revives = 0, g_aw_deaths = g_aw_over = g_aw_died = 0, g_aw_entry = 0,
+              aw_entry_reset(),  // arena2: every entry its own wait (a stale start ended one)
               logf("arena-world: in the Arena world (role %s), arena block %08x", g_aw_role == 1 ? "host" : g_aw_role == 2 ? "joiner" : "none", aw_block());
     aw_clock_hold();
     char *me = local_player();
@@ -165,7 +169,7 @@ static void arena_world_frame(int in_exped) {
     }
     if ((g_aw_state == 2 || g_aw_state == 4) && (g_at ? at_frame(me) : aw_duel_frame(me))) return;  // the duel, every frame (arena_duel.h; arena_team.h)
     if ((int)(GetTickCount() - g_aw_next) < 0) return;
-    g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : 500);
+    g_aw_next = GetTickCount() + (g_aw_state == 2 ? (GetTickCount() - g_aw_since < 120000 ? 1000 : 5000) : g_aw_state == 4 ? 200 : g_aw_state == 1 ? 100 : 500);
     unsigned at = *(unsigned *)(me + CHR_BLOCK_ID), id;
     int hp = df_hp(me);
     if (!df_chr_pos(me, p)) return;
@@ -174,7 +178,8 @@ static void arena_world_frame(int in_exped) {
         if (g_aw_over) return;  // the 3rd death: no revive, the game over
         if (hp > 0)
             logf("arena-world: alive again (revive %d, %.1f s after the death): block %08x, arena-tile local %.1f %.1f %.1f, HP %d: back on the plate", ++revives,
-                 (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0;
+                 (GetTickCount() - g_aw_dead) / 1000.0, at, l[0], l[1], l[2], hp), g_aw_state = 0,
+            arena_refill(me), ((void (*)(void))(g_base + 0x60ad60))(), aw_pouch_refill("the revive: refill");  // arena2: as at the entry
         else return;
     } else if (hp == 0) {
         g_aw_state = 4, g_aw_dead = GetTickCount();
@@ -187,10 +192,23 @@ static void arena_world_frame(int in_exped) {
     if (g_aw_state == 0) {
         logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d, bird route %d", at, p[0], p[1], p[2], hp, aw_bird_route(me));
         aw_level15("arrival on the island");
+        // arena2 (Deck 17:09:26-28, Team Arena): the tile's collision and assets come in over ~2 s; held at y + 25 and
+        // falling between the checks, the character was seen falling three times before the fort appeared. Black until
+        // it stands on its spot (or 10 s at most), checked every 0.1 s.
+        arena_fade(1.0f, 0.0f, 1, "the arrival: black until on the spot");
         if (aw_put(me, above, g_aw_role == 2 ? "held above the south spot" : "held above the north spot")) g_aw_state = 1, g_aw_since = GetTickCount();
         return;
     }
     if (g_aw_state == 1) {
+        static DWORD told;
+        int waited = (int)(GetTickCount() - g_aw_since);
+        if (waited > 10000 && waited < 10200) arena_fade(0.0f, 0.5f, 0, "the arrival: 10 s without the spot's ground");
+        if ((int)(GetTickCount() - told) < 500) {  // between the logged checks: only held
+            float w[3];
+            if (aw_world(above, w) && p[1] < w[1] - 2) aw_put(me, above, "held again (never in free fall)");
+            return;
+        }
+        told = GetTickCount();
         float from[3], down[3] = {0, -ARENA_HOLD_M - 30, 0}, hl[3];
         int r = aw_world(above, from) ? aw_ray(from, down, hit, &id) : -2;
         float hy = r == 1 && aw_local(hit, hl) ? hl[1] : -1e9f;
@@ -202,6 +220,7 @@ static void arena_world_frame(int in_exped) {
         if (hy > spot[1] - (g_at ? 6 : 1) && hy < spot[1] + (g_at ? 8 : 3)) {  // the Team Arena's spots: heights from the layout, a wider window
             float on[3] = {spot[0], hy + 2, spot[2]};
             if (aw_put(me, on, g_aw_role == 2 ? "on the south spot" : "on the north spot")) g_aw_state = 2, g_aw_since = GetTickCount();
+            arena_fade(0.0f, 0.5f, 0, "the arrival: on the spot");
             if (g_at) return at_grid_log();
             static const float R[4] = {5, 10, 15, 20}, D[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // the collision's reach
             char line[400];
@@ -218,7 +237,7 @@ static void arena_world_frame(int in_exped) {
             return;
         }
         float w[3];
-        if (aw_world(above, w) && p[1] < w[1] - 5) aw_put(me, above, "held again (never in free fall)");
+        if (aw_world(above, w) && p[1] < w[1] - 2) aw_put(me, above, "held again (never in free fall)");
         return;
     }
     // on the plate (the kill: above, every frame)

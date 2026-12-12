@@ -912,11 +912,11 @@ static const u8 REGULATION_KEY[32] = {
 #define TEMPLATE_ROW 100
 #define INVASION_ROW 101
 #define SUMMON_ROW 102
-#define ARENA_ROW 103  // "Arena": 1v1 on the island, 2v2 / 3v3 between two forts by the DLL's Arena type (the invasion row's icons)
+#define ARENA_ROW 103  // "Arena": 1v1 on the island, 2v2 / 3v3 between two forts by the DLL's Arena type (icons 41817 / 41818)
 #define ROW_CHANGE_COUNT 5
 static const int ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131160}, {131151, 131161}, {41812, 41813}, {300, 5}, {130, 0}};
 static const int SUMMON_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131175}, {131151, 131176}, {41812, 41815}, {300, 6}, {130, 0}};
-static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41813}, {300, 7}, {130, 0}};
+static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41817}, {300, 7}, {130, 0}};
 #define FIRST_LARGE_ICON 41820  // row 0's largeBossIconId, to find the field
 #define LARGE_ICON 41814         // the invasion row's large icon; the summon row's is 41816
 
@@ -2455,7 +2455,7 @@ static int build_regulation(const char *game_dir) {
         logf_("regulation.bin could not be unpacked");
     } else if ((index = bnd4_find(bundle, TARGET_PARAM)) < 0 || !(param1 = param_add_row(bnd4_file(bundle, index), INVASION_ROW, ROW_CHANGES, LARGE_ICON)).p ||
                !(param2 = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p ||
-               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p) {
+               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, 41818)).p) {
         logf_("The game's Target list looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if ((sp_index = bnd4_find(bundle, SPEFFECT_PARAM)) < 0 ||
                !(speffect = param_insert_sorted(bnd4_file(bundle, sp_index), SPEFFECT_TEMPLATE, SPEFFECT_TEAM_ROW,
@@ -2558,6 +2558,8 @@ static const struct { const char *atlas, *name; int id, side; } ICONS[] = {
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41814, 460},
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41815, 248},  // "Play as a summon"
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41816, 460},
+    {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41817, 248},  // "Arena"
+    {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41818, 460},
     {"SB_ItemIcon_DLC01_0", "MENU_ItemIcon_%05d", 21990, 160},  // CHALLENGE_ICON
 };
 #define ICON_COUNT (sizeof ICONS / sizeof *ICONS)
@@ -2663,18 +2665,22 @@ static void remove_two_region_map(void) {
     remove(path);
 }
 
-// arena-world: the map screen shows the sea only (0.4.3-arena5, owner: the map showed the expedition's world). Pack
-// M12 (ARENA_MAP_PACK, the DLL's map_request_hook picks it on an Arena expedition; not a game number, checked): the plain
-// map's (00), every tile (L0 6 x 6, L1 3 x 3) with the BC7 blocks of L0_05_00, a corner of plain sea, whose last three
-// block columns (the page's white edge, x 246..255) are taken from four columns to the left; each "_B1" overlay filled
-// with its own most common block (its empty part, alpha 0). Same sizes, so no table changes.
+// arena-world: the map screen shows the Arena on the sea (0.4.3-arena5, owner: the map showed the expedition's world).
+// Packs M12 (ARENA_MAP_PACK, the 1v1 island) and M13 (ARENA_MAP_PACK + 1, the Team Arena), the DLL's map_request_hook
+// picks one on an Arena expedition (not game numbers, checked here); the minimap and the result screen
+// (ResultMapViewParts) draw the same tiles. From the plain map's (00): every tile (L0 6 x 6, L1 3 x 3) with the BC7
+// blocks of L0_05_00, a corner of plain sea, block columns 0..19 repeated (arena1: that tile's alpha fades from 51 to 0
+// over x 80..255, the map frame's vignette; copied whole it drew a dark bar every tile); each "_B1" overlay filled with
+// its own most common block (its empty part, alpha 0). Then the Arena itself on the tiles of world tile 42_39
+// (L0_01_04, L1_00_02): data/maptile_m<pack>_<tile>.bc7 from mod/build_icon.py, its non-zero blocks (zero: sea).
+// Same sizes, so no table changes.
 #define ARENA_MAP_PACK 12
 static int block_cmp(const void *a, const void *b) { return memcmp(a, b, 16); }
-static int build_arena_map(const char *game_dir, buf bhd, const char *bdt) {
+static int build_arena_map(const char *game_dir, buf bhd, const char *bdt, int pack) {
     char path[1300];
-    snprintf(path, sizeof path, "/menu/71_maptile_m%02d.tpf.dcx", ARENA_MAP_PACK);
+    snprintf(path, sizeof path, "/menu/71_maptile_m%02d.tpf.dcx", pack);
     buf there = archive_read(bhd, bdt, path);
-    if (there.p) return free(there.p), logf_("arena-world: the game has its own map screen pack M%02d; the Arena's sea-only map not built", ARENA_MAP_PACK), 1;
+    if (there.p) return free(there.p), logf_("arena-world: the game has its own map screen pack M%02d; the Arena's map not built", pack), 1;
     buf dcx = archive_read(bhd, bdt, "/menu/71_maptile_m00.tpf.dcx"), tpf = dcx.p ? dcx_read(game_dir, dcx) : dcx;
     free(dcx.p);
     u8 name[64];
@@ -2687,8 +2693,8 @@ static int build_arena_map(const char *game_dir, buf bhd, const char *bdt) {
     u8 *plain = xalloc(sea.size - DDS_HEADER), *sorted = xalloc(sea.size - DDS_HEADER);
     memcpy(plain, sea.dds + DDS_HEADER, sea.size - DDS_HEADER);
     for (int by = 0; by < 64; by++)
-        for (int bx = 61; bx < 64; bx++) memcpy(plain + (by * 64 + bx) * 16, plain + (by * 64 + bx - 4) * 16, 16);
-    int tiles = 0, overlays = 0;
+        for (int bx = 20; bx < 64; bx++) memcpy(plain + (by * 64 + bx) * 16, plain + (by * 64 + bx % 20) * 16, 16);
+    int tiles = 0, overlays = 0, art = 0;
     for (u32 i = 0; i < rd32(tpf.p + 8) && 0x10 + (size_t)(i + 1) * 0x14 <= tpf.n; i++) {
         const u8 *e = tpf.p + 0x10 + i * 0x14;
         u32 off = rd32(e), size = rd32(e + 4), nm = rd32(e + 0x0C);
@@ -2710,13 +2716,34 @@ static int build_arena_map(const char *game_dir, buf bhd, const char *bdt) {
             memcpy(m, mode, 16);
             for (u32 k = 0; k < n; k++) memcpy(t + DDS_HEADER + 16 * k, m, 16);
             overlays++;
-        } else
+        } else {
             memcpy(t + DDS_HEADER, plain, size - DDS_HEADER), tiles++;
+            static const char *const ART[] = {"MENU_MapTile_L0_01_04", "MENU_MapTile_L1_00_02"};
+            for (int a = 0; a < 2; a++) {
+                size_t al = strlen(ART[a]), j = 0;
+                while (j < al && 2 * j + 1 < len && tpf.p[nm + 2 * j] == (u8)ART[a][j] && !tpf.p[nm + 2 * j + 1]) j++;
+                if (j != al || len != 2 * al) continue;
+                snprintf(path, sizeof path, "%s" SEP "data" SEP "maptile_m%02d_%s.bc7", g_app, pack, ART[a] + 13);
+                buf blocks = read_file(path);
+                if (blocks.n == size - DDS_HEADER) {
+                    for (u32 k = 0; k < blocks.n / 16; k++)
+                        for (int b = 0; b < 16; b++)
+                            if (blocks.p[16 * k + b]) {
+                                memcpy(t + DDS_HEADER + 16 * k, blocks.p + 16 * k, 16);
+                                break;
+                            }
+                    art++;
+                } else
+                    logf_("arena-world: %s missing or of a wrong size: that map tile stays sea", path);
+                free(blocks.p);
+            }
+        }
     }
     buf out = dcx_write(tpf);
-    snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "menu" SEP "71_maptile_m%02d.tpf.dcx", g_app, ARENA_MAP_PACK);
+    snprintf(path, sizeof path, "%s" SEP "work" SEP "build" SEP "menu" SEP "71_maptile_m%02d.tpf.dcx", g_app, pack);
     int ok = out.p && write_file(path, out.p, out.n);
-    logf_("arena-world: map screen pack M%02d: %d tiles of plain sea, %d overlays emptied%s", ARENA_MAP_PACK, tiles, overlays, ok ? "" : "; FAILED");
+    logf_("arena-world: map screen pack M%02d: %d tiles of plain sea, %d with the Arena drawn, %d overlays emptied%s", pack, tiles, art, overlays,
+          ok ? "" : "; FAILED");
     free(out.p), free(plain), free(sorted), free(tpf.p);
     return ok;
 }
@@ -4835,9 +4862,9 @@ int core_build(const char *game_dir) {
         char dir[1300];
         snprintf(dir, sizeof dir, "%s" SEP "work" SEP "build" SEP "map", g_app);
         remove_tree(dir);
-        for (int k = 1; k <= 12; k++) {  // ours: 1..9, ARENA_MAP_PACK
+        for (int k = 1; k <= ARENA_MAP_PACK + 1; k++) {  // ours: 1..9, the Arena's two
             snprintf(dir, sizeof dir, "%s" SEP "work" SEP "build" SEP "menu" SEP "71_maptile_m%02d.tpf.dcx", g_app, k);
-            if (k <= 9 || k == ARENA_MAP_PACK) remove(dir);
+            if (k <= 9 || k >= ARENA_MAP_PACK) remove(dir);
         }
     }
     buf bhd = rsa_decrypt(enc);
@@ -4855,7 +4882,7 @@ int core_build(const char *game_dir) {
     ok = ok && build_icons(game_dir, bhd, bdt_path, 'h') && build_icons(game_dir, bhd, bdt_path, 'l');
     if (ok && one_region()) remove_two_region_map(), logf_("one-region (test): region %d only, no two-region map", one_region());
     else if (ok) ok = build_two_region_map(game_dir, bhd, bdt_path);
-    if (ok) ok = build_arena_map(game_dir, bhd, bdt_path);
+    if (ok) ok = build_arena_map(game_dir, bhd, bdt_path, ARENA_MAP_PACK) && build_arena_map(game_dir, bhd, bdt_path, ARENA_MAP_PACK + 1);
     if (ok && build_boss_deaths(game_dir, bhd, bdt_path) < BOSS_DEATHS_MIN)
         ok = 0, logf_("The game's event scripts look different than expected (too few boss deaths). The game may have been updated; the mod needs an update too.");
     if (ok && !build_camp_scripts(game_dir, bhd, bdt_path))

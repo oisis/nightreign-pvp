@@ -162,6 +162,7 @@ static void at_round_start(char *me, int first) {
     at_place(me, s, g_at_slot < g_at ? "team arena round start: fort A" : "team arena round start: fort B");
     arena_refill(me);
     ((void (*)(void))(g_base + 0x60ad60))();  // the flasks filled, as a church does
+    aw_pouch_refill("team round start: refill");
     aw_level15("team arena: level 15 at the round start");
     g_at_st = AT_COUNT, g_at_cd = 0, g_at_at = (GetTickCount() + (first ? 500 : 2500)) | 1;
     logf("team arena: round %d: slot %d on its spot, HP and flasks full; the countdown in %d ms", g_at_won + g_at_lost + 1, g_at_slot, first ? 500 : 2500);
@@ -179,7 +180,7 @@ static void at_begin(char *me, int target) {
     if (pd) own = aw_weapon_top(pd, line, sizeof line);
     logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, the players' highest %d; every hand weapon to %d (purple)",
          g_at_slot, g_at_slot < g_at ? 'A' : 'B', g_aw_role == 1 ? "host" : "joiner", line, own, target, AW_WEAPON_TIER);
-    if (pd) aw_weapons_tier(pd);
+    if (pd) aw_weapons_tier(pd, 1);
     at_round_start(me, 1);
 }
 static void at_upkeep(char *me) {  // every 0.5 s in the match: noDead, level 15, team B's effect
@@ -267,7 +268,9 @@ static int at_wait(char *me, DWORD now, int alive) {
     }
     if (g_aw_role == 1 && (int)(now - g_at_wait0) > (int)g_at_wait_ms) {
         notice(11);  // "Arena search cancelled"
-        at_end("not all four players came");
+        char why[48];
+        snprintf(why, sizeof why, "not all %d players came", 2 * (g_at > 0 ? g_at : 1));
+        at_end(why);
     } else if (notices_idle())
         notice(10);  // "Searching for an opponent..."
     return 0;
@@ -373,10 +376,17 @@ static int at_frame(char *me) {
     }
     return 0;
 }
+// arena2 (Deck 17:09-17:12: a second Team Arena entry kept the first one's wait start, 600 s from 17:02:12): one match's
+// state, cleared when the island is left, when the Arena is called off (aw_cancel) and when a new Arena world begins.
+static void at_reset(void) {
+    g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = g_at_cd = g_at_fell = g_at_won = g_at_lost = g_at_final = 0;
+    g_at_seen = g_at_gone = g_at_wait0 = g_at_at = g_at_next = g_at_check = 0, g_at_teams[0] = g_at_game[0] = 0;
+    g_at_fade_at = g_at_move_at = g_at_bench_at = 0;
+    memcpy(g_at_res, "...", 4);
+}
 static void at_left(void) {  // the island is left (aw_duel_left)
     if (g_aw_role == 2 && g_at_st >= AT_COUNT && g_at_st <= AT_ROUND_OVER) notice(12), logf("team arena: the host's world is gone mid-match");
     logf("team arena: left the island (role %d, slot %d, state %d, rounds won %d, lost %d)", g_aw_role, g_at_slot, g_at_st, g_at_won, g_at_lost);
     at_relation(0);
-    g_at_st = AT_WAIT, g_at_slot = -1, g_at_out = 0, g_at_seen = g_at_gone = g_at_wait0 = 0, g_at_teams[0] = g_at_game[0] = 0;
-    g_at_fade_at = g_at_move_at = g_at_bench_at = 0;
+    at_reset();
 }
