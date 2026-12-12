@@ -912,11 +912,11 @@ static const u8 REGULATION_KEY[32] = {
 #define TEMPLATE_ROW 100
 #define INVASION_ROW 101
 #define SUMMON_ROW 102
-#define ARENA_ROW 103  // "Arena": 1v1 on the island, 2v2 / 3v3 between two forts by the DLL's Arena type (the invasion row's icons)
+#define ARENA_ROW 103  // "Arena": 1v1 on the island, 2v2 / 3v3 between two forts by the DLL's Arena type (icons 41817 / 41818)
 #define ROW_CHANGE_COUNT 5
 static const int ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131160}, {131151, 131161}, {41812, 41813}, {300, 5}, {130, 0}};
 static const int SUMMON_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131175}, {131151, 131176}, {41812, 41815}, {300, 6}, {130, 0}};
-static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41813}, {300, 7}, {130, 0}};
+static const int ARENA_ROW_CHANGES[ROW_CHANGE_COUNT][2] = {{131150, 131197}, {131151, 131198}, {41812, 41817}, {300, 7}, {130, 0}};
 #define FIRST_LARGE_ICON 41820  // row 0's largeBossIconId, to find the field
 #define LARGE_ICON 41814         // the invasion row's large icon; the summon row's is 41816
 
@@ -2455,7 +2455,7 @@ static int build_regulation(const char *game_dir) {
         logf_("regulation.bin could not be unpacked");
     } else if ((index = bnd4_find(bundle, TARGET_PARAM)) < 0 || !(param1 = param_add_row(bnd4_file(bundle, index), INVASION_ROW, ROW_CHANGES, LARGE_ICON)).p ||
                !(param2 = param_add_row(param1, SUMMON_ROW, SUMMON_ROW_CHANGES, 41816)).p ||
-               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, LARGE_ICON)).p) {
+               !(param = param_add_row(param2, ARENA_ROW, ARENA_ROW_CHANGES, 41818)).p) {
         logf_("The game's Target list looks different than expected. The game may have been updated; the mod needs an update too.");
     } else if ((sp_index = bnd4_find(bundle, SPEFFECT_PARAM)) < 0 ||
                !(speffect = param_insert_sorted(bnd4_file(bundle, sp_index), SPEFFECT_TEMPLATE, SPEFFECT_TEAM_ROW,
@@ -2558,6 +2558,8 @@ static const struct { const char *atlas, *name; int id, side; } ICONS[] = {
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41814, 460},
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41815, 248},  // "Play as a summon"
     {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41816, 460},
+    {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41817, 248},  // "Arena"
+    {"SB_MenuIcon_DLC01_0", "MENU_MenuIcon_%d", 41818, 460},
     {"SB_ItemIcon_DLC01_0", "MENU_ItemIcon_%05d", 21990, 160},  // CHALLENGE_ICON
 };
 #define ICON_COUNT (sizeof ICONS / sizeof *ICONS)

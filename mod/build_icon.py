@@ -1,5 +1,6 @@
-"""Target list icons for the "Invasion" entry (blue players, the invader in front red) and the "Play as a
-summon" entry (orange players, the summon in front blue).
+"""Target list icons for the "Invasion" entry (blue players, the invader in front red), the "Play as a
+summon" entry (orange players, the summon in front blue) and the "Arena" entry (a blue and a red fighter
+facing each other, their swords crossed between them).
 
     python3 build_icon.py <sblytbnd raw> <tpf raw> <out sblytbnd.dcx> <out tpf.dcx> [four more ...]
     python3 build_icon.py --png <out.png>          just draw the icon
@@ -29,7 +30,8 @@ from fsformats import bnd4_read, bnd4_replace, dcx_write_deflate
 # id: (side, scheme). The list icon takes the Nightlord icon size, the large one (description panel)
 # the Nightlords' large size (41820...); ids after the game's 41800-41812.
 ICONS = {41813: (248, "invasion"), 41814: (460, "invasion"),   # "Invasion"
-         41815: (248, "summon"), 41816: (460, "summon")}       # "Play as a summon"
+         41815: (248, "summon"), 41816: (460, "summon"),       # "Play as a summon"
+         41817: (248, "arena"), 41818: (460, "arena")}         # "Arena"
 ATLAS = "SB_MenuIcon_DLC01_0"
 DDS_HEADER = 148         # "DDS " + header + DX10 extension
 
@@ -98,8 +100,82 @@ def draw_master(scheme="invasion"):
     return rgb
 
 
+@lru_cache(maxsize=None)
+def draw_arena_master():
+    """The Arena icon at 4x: the same medallion, a blue fighter on the left and a red one on the right standing
+    face to face, each raising a sword so that the two blades cross in the air between them."""
+    k = 4
+    n = 248 * k
+    c = n // 2
+
+    def disc(radius, blur=0):
+        m = Image.new("L", (n, n), 0)
+        ImageDraw.Draw(m).ellipse((c - radius, c - radius, c + radius, c + radius), fill=255)
+        return m.filter(ImageFilter.GaussianBlur(blur)) if blur else m
+
+    def flat(colour):
+        return Image.new("RGBA", (n, n), colour)
+
+    def fighter(x, facing):
+        """Mask of a standing hooded fighter seen from the side, at icon x, facing +1 (right) or -1 (left)."""
+        m = Image.new("L", (n, n), 0)
+        d = ImageDraw.Draw(m)
+        def P(px, py):
+            return ((x + facing * px) * k, py * k)
+        d.ellipse((P(-13, 0)[0] if facing > 0 else P(13, 0)[0], 70 * k, (P(13, 0)[0] if facing > 0 else P(-13, 0)[0]), 96 * k), fill=255)  # head
+        d.polygon([P(-16, 98), P(14, 98), P(22, 150), P(-22, 150)], fill=255)                                # torso
+        d.polygon([P(-20, 148), P(-4, 148), P(-14, 198), P(-28, 198)], fill=255)                             # back leg
+        d.polygon([P(0, 148), P(18, 148), P(30, 198), P(14, 198)], fill=255)                                 # front leg
+        d.polygon([P(4, 104), P(16, 100), P(38, 84), P(44, 92), P(20, 116)], fill=255)                       # sword arm
+        return m
+
+    def sword(x, facing):
+        """Mask of a blade held up and forward from the fighter's hand, tip over the medallion's centre."""
+        m = Image.new("L", (n, n), 0)
+        d = ImageDraw.Draw(m)
+        hx, hy = x + facing * 41, 88                       # hand
+        tx, ty = c / k + facing * 30, 38                   # tip past the centre: the blades cross
+        dx, dy = tx - hx, ty - hy
+        ln = (dx * dx + dy * dy) ** 0.5
+        nx, ny = -dy / ln, dx / ln
+        w = 4.5
+        d.polygon([((hx + nx * w) * k, (hy + ny * w) * k), ((tx + nx * 1.5) * k, (ty + ny * 1.5) * k),
+                   ((tx - nx * 1.5) * k, (ty - ny * 1.5) * k), ((hx - nx * w) * k, (hy - ny * w) * k)], fill=255)
+        gx, gy = hx + dx / ln * 6, hy + dy / ln * 6        # guard across the blade
+        d.line(((gx + nx * 12) * k, (gy + ny * 12) * k, (gx - nx * 12) * k, (gy - ny * 12) * k), fill=255, width=6 * k)
+        return m
+
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    r = 118 * k
+    img.paste(flat((7, 12, 30, 255)), mask=disc(r))                           # medallion
+    img.paste(flat((24, 48, 110, 255)), mask=ImageChops.multiply(disc(r), disc(70 * k, 34 * k)))
+    blue = ((150, 200, 255), (40, 110, 255), (25, 70, 175))
+    red = ((255, 150, 140), (255, 40, 40), (170, 22, 22))
+    for x, facing, (colour, halo, fill) in ((62, 1, blue), (186, -1, red)):
+        blade = sword(x, facing)
+        glow = blade.filter(ImageFilter.MaxFilter(4 * k + 1)).filter(ImageFilter.GaussianBlur(3 * k))
+        img.paste(flat(halo + (255,)), mask=glow.point(lambda v: v * 2 // 3))
+        img.paste(flat((205, 210, 220, 255)), mask=blade)
+        body = fighter(x, facing)
+        edge = ImageChops.subtract(body, body.filter(ImageFilter.MinFilter(4 * k + 1)))
+        img.paste(flat(fill + (255,)), mask=body)
+        glow = edge.filter(ImageFilter.GaussianBlur(3 * k)).point(lambda v: min(255, v * 2))
+        img.paste(flat(halo + (255,)), mask=ImageChops.multiply(glow, body.filter(ImageFilter.MaxFilter(8 * k + 1))))
+        img.paste(flat(colour + (255,)), mask=edge)
+
+    out = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    out.paste(img, mask=disc(r))                                              # clip to the medallion
+    rim = ImageChops.subtract(disc(r), disc(r - 6 * k))
+    out.paste(flat((58, 74, 112, 255)), mask=rim)
+    inner = ImageChops.subtract(disc(r - 9 * k), disc(r - 11 * k))
+    out.paste(flat((40, 80, 170, 255)), mask=inner)
+    rgb = ImageEnhance.Brightness(ImageEnhance.Color(out.convert("RGB")).enhance(0.6)).enhance(0.72)
+    rgb.putalpha(out.getchannel("A"))
+    return rgb
+
+
 def draw_icon(size, scheme="invasion"):
-    return draw_master(scheme).resize((size, size), Image.LANCZOS)
+    return (draw_arena_master() if scheme == "arena" else draw_master(scheme)).resize((size, size), Image.LANCZOS)
 
 
 CHALLENGE_ICON = 21990   # item icon of "Challenge the Night" (goods 1291), 160 x 160 like the game's item icons
