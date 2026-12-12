@@ -2281,7 +2281,47 @@ static void diag_ult_gain(char *ult, float amount) {
         lines++, logf("diag ult: a hit's gain %.2f: gauge %.1f -> %.1f of %.1f (flags +0x30 %02x +0x31 %02x)", amount, before, *(float *)(ult + 0x14),
                       *(float *)(ult + 0x18), (unsigned char)ult[0x30], (unsigned char)ult[0x31]);
 }
+// Stamina near an opponent (arena1, owner: stamina is free out of combat; it should be used with an opposing player
+// within ~40 m). The game frees it in a per-frame WorldChrMan task, 0x140521df0: the local player's data module +0x189
+// bit 0 (0x140427ef0) = !"in battle", read at 0x140521e86 from CSSound [0x143c2a3b0] by 0x140ef1a50 (the battle music's
+// state, [[snd+0x310]+4], set from the enemies' AI: a remote player never sets it). The stamina setter 0x140427f00 drops
+// a cost (r8b 0: actions, HKS, SpEffects) while that bit is set. So that call answers "in battle" while a player of the
+// other side (our team SpEffect on one of the two) is within STAMINA_OPPONENT_M; the music is not touched. Positions
+// from 0x3d0fd0 are map-block local; on two field tiles (area 60, 256 m) the blocks' grid is added.
+#define STAMINA_OPPONENT_M 40.0f
+static int opponent_near(float r) {
+    char *wcm = *(char **)(g_base + 0x3c0f0a8), *me = wcm ? *(char **)(wcm + 0x174e8) : NULL;
+    if (!me || IsBadReadPtr(me, 0x200)) return 0;
+    int my = our_speffect_active(me) == 1;
+    void **set = (void **)(wcm + 0x9a40);
+    if (IsBadReadPtr(set, 8) || IsBadReadPtr(*(void ***)set, 16)) return 0;
+    void **vt = *(void ***)set;
+    _Alignas(16) float a[4], b[4];
+    ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(me, a);
+    unsigned ma = *(unsigned *)(me + 0x38);
+    for (int i = 0, n = ((int (*)(void *))vt[0])(set); i < n && i < 8; i++) {
+        char *c = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)i);
+        if (!c || c == me || IsBadReadPtr(c, 0x200) || !chr_is_player(c) || (our_speffect_active(c) == 1) == my || chr_hp(c) <= 0) continue;
+        unsigned cb = *(unsigned *)(c + 0x38);
+        float ox = 0, oz = 0;
+        if (cb != ma) {
+            if (ma >> 24 != 60 || cb >> 24 != 60) continue;
+            ox = 256.0f * ((int)(cb >> 16 & 0xff) - (int)(ma >> 16 & 0xff)), oz = 256.0f * ((int)(cb >> 8 & 0xff) - (int)(ma >> 8 & 0xff));
+        }
+        ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(c, b);
+        float dx = b[0] + ox - a[0], dy = b[1] - a[1], dz = b[2] + oz - a[2], d2 = dx * dx + dy * dy + dz * dz;
+        static int lines;
+        if (lines < 20 && d2 < 4 * r * r) lines++, logf("stamina: an opponent at %.1f m (blocks %08x / %08x)", __builtin_sqrtf(d2), ma, cb);
+        if (d2 < r * r) return 1;
+    }
+    return 0;
+}
+static char stamina_battle_hook(void *snd) {
+    char r = ((char (*)(void *))(g_base + 0xef1a50))(snd);
+    return r ? r : (char)opponent_near(STAMINA_OPPONENT_M);
+}
 static void diag_teams6_install(void) {
+    hook_call(0x521e86, 0xef1a50, (void *)stamina_battle_hook, "stamina: an opponent near counts as battle");
     hook_call(0x43e2e6, 0x48bb90, (void *)diag_ult_gain, "diag ult: a hit's gauge gain");
     hook_call(0x43bfde, 0x426130, (void *)arena_hp_floor, "arena: HP floor (a hit's damage)");
     hook_call(0x436626, 0x490320, (void *)diag_direct_hp, "diag hp: the direct HP path");
