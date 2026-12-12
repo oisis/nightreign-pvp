@@ -373,22 +373,22 @@ static int at_frame(char *me) {
             for (int k = (int)((now - g_at_at) / 1000); g_at_cd <= k && g_at_cd < 4; g_at_cd++) {
                 static const char *const DIGIT[3] = {"countdown 3", "countdown 2", "countdown 1"};
                 if (g_at_cd < 3) arena_banner(AW_COUNT_ROW + g_at_cd, DIGIT[g_at_cd]);
-                else arena_banner(1200, "COMMENCE: the round is on"), g_at_st = AT_FIGHT, g_at_at = now, g_aw_died = 0, g_at_fell = 0,
+                else arena_banner(1200, "COMMENCE: the round is on"), g_at_st = AT_FIGHT, g_at_at = now, g_aw_died = 0, g_at_fell = 0, g_aw_floor = 0,
                      logf("team arena: round %d: fight (HP no longer held)", round);
             }
         if ((int)(now - g_at_check) < 0) return 0;
         g_at_check = now + 200;
         if (g_at_st == AT_FIGHT && now - g_at_at >= 1000) {
             int hp = df_hp(me), down = me[0x710] == 1;
-            if (!g_at_out && (g_aw_died || g_at_fell || (hp >= 0 && hp <= 1) || down)) {
+            if (!g_at_out && (g_aw_died || g_at_fell || g_aw_floor || (hp >= 0 && hp <= 1) || down)) {
                 g_at_out = 1, g_at_bench_at = (now + AW_FADE_MS) | 1;  // teams7: the scene seen as long as the duel's (was 2 s)
                 at_mine(AT_OUT_KEY, round);
                 arena_banner(3000, "YOU DIED: out for this round");
-                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d): to the bench in %d s", round, hp, down, g_aw_died, g_at_fell,
-                     AW_FADE_MS / 1000);
+                logf("team arena: round %d: out (HP %d, downed %d, died %d, off the island %d, HP floor hit %d): to the bench in %d s", round, hp, down, g_aw_died,
+                     g_at_fell, g_aw_floor, AW_FADE_MS / 1000);
                 if (hp == 1 && !down && !g_aw_died && !g_at_fell) aw_go_down(me, "team arena");
             }
-            g_aw_died = g_at_fell = 0;
+            g_aw_died = g_at_fell = g_aw_floor = 0;
             if (g_at_out && g_at_bench_at && (int)(now - g_at_bench_at) >= 0 && alive) {
                 float s[3], p[3], l[3];
                 at_spot(s);
@@ -450,4 +450,11 @@ static void at_left(void) {  // the island is left (aw_duel_left)
     logf("team arena: left the island (role %d, slot %d, state %d, rounds won %d, lost %d)", g_aw_role, g_at_slot, g_at_st, g_at_won, g_at_lost);
     at_relation(0);
     at_reset();
+}
+// arena5 (0.5.4 Deck 19:27:02: a hit stopped at HP 1 and the round went on, a flask before the 0.2 s check): the floor hit
+// itself is the out, and in a round's fight the down starts in the same frame (aw_go_down); the round's check counts it.
+static void arena_floor_hit(char *me) {
+    if (!g_arena_world || !me) return;
+    g_aw_floor = 1;
+    if (g_at ? g_at_st == AT_FIGHT && !g_at_out : g_awd == AWD_FIGHT) aw_go_down(me, g_at ? "team arena (HP floor)" : "arena-world duel (HP floor)");
 }

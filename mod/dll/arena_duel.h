@@ -523,7 +523,7 @@ static void aw_go_down(char *me, const char *who) {
     logf("%s: down (out of the round): %s (HP %d, context %d, play mode %d, +0x189 %02x, 102130 %d, 102145 %d)", who,
          ok ? "noDead off, HP 0: the game's down" : "the game would not down him here: held at HP 1 as before", d ? *(int *)(d + 0x140) : -1, ctx, mode,
          d ? (unsigned char)d[0x189] : 0, speffect_on(me, 102130), speffect_on(me, 102145));
-    if (!ok) return;
+    if (!ok || g_aw_down) return;
     arena_rem(me, ARENA_NODEAD);
     *(int *)(d + 0x140) = 0;
     g_aw_down = 1, g_aw_down_state = 1, g_aw_down_at = GetTickCount(), g_aw_down_end = (g_aw_down_at + AW_FADE_MS) | 1;
@@ -693,7 +693,7 @@ static int aw_duel_frame(char *me) {
             if (g_awd_cd < 3) arena_banner(AW_COUNT_ROW + g_awd_cd, DIGIT[g_awd_cd]);
             else {
                 arena_banner(1200, "COMMENCE: the round is on");
-                g_awd = AWD_FIGHT, g_awd_at = now, g_aw_died = 0, g_awd_fell = 0;
+                g_awd = AWD_FIGHT, g_awd_at = now, g_aw_died = 0, g_awd_fell = 0, g_aw_floor = 0;
                 logf("arena-world duel: round %d: fight (HP no longer held)", g_awd_lost + g_awd_won + 1);
             }
         }
@@ -702,11 +702,11 @@ static int aw_duel_frame(char *me) {
         if ((int)(now - g_awd_round_next) < 0 || now - g_awd_at < 1000) return 0;
         g_awd_round_next = now + 200;
         int hp = df_hp(me), down = me[0x710] == 1, mine = g_awd_lost, theirs = arena_get(ARENA_KEY, g_awd_won);
-        if (g_aw_died || g_awd_fell || (hp >= 0 && hp <= 1) || down) {
-            mine++, logf("arena-world duel: round lost here (HP %d, downed %d, died %d, off the island %d)", hp, down, g_aw_died, g_awd_fell);
+        if (g_aw_died || g_awd_fell || g_aw_floor || (hp >= 0 && hp <= 1) || down) {
+            mine++, logf("arena-world duel: round lost here (HP %d, downed %d, died %d, off the island %d, HP floor hit %d)", hp, down, g_aw_died, g_awd_fell, g_aw_floor);
             if (hp == 1 && !down && !g_aw_died && !g_awd_fell) aw_go_down(me, "arena-world duel");
         }
-        g_aw_died = g_awd_fell = 0;
+        g_aw_died = g_awd_fell = g_aw_floor = 0;
         if (theirs < g_awd_won) theirs = g_awd_won;
         if (mine == g_awd_lost && theirs == g_awd_won) return 0;
         int i_lost = mine > g_awd_lost, round = mine + theirs, final = round >= ARENA_ROUNDS, won = theirs;

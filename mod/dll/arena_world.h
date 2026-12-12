@@ -38,6 +38,7 @@ static void arena_fade(float ratio, float time, int freeze, const char *why);  /
 static void aw_weapons_tier(char *pd, int refresh);                             // arena_duel.h
 static int g_aw_state;  // 0 to place, 1 held above the plate, 2 on the tile, 4 dead (waiting for the revive)
 static DWORD g_aw_next, g_aw_since, g_aw_dead;
+static int g_aw_floor;  // arena5: a hit stopped at HP 1 (arena_floor_hit): out, as a death, whatever HP is read later
 static int g_aw_deaths, g_aw_over, g_aw_died;  // deaths this Arena; the Arena is over (expedition end requested); a death not yet counted by the duel
 static unsigned aw_block(void) {  // the arena tile as the map laid it out (flag manager's tile list +0x118), else ARENA_BLOCK
     char *man = *(char **)(g_base + 0x3c115a8);

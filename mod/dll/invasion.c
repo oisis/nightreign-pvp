@@ -732,7 +732,8 @@ static int g_arena, g_arena_role;
 // arena-world (test, arena_world.h): this expedition was started from the Arena entry; all tiles but the evergaol's empty.
 static int g_arena_world;
 static int g_aw_down;  // arena5: our local player is down because it is out of a round (arena_duel.h aw_go_down): no way up but ours
-static int g_aw_result;  // the last expedition was an Arena (set when it is left, cleared at the next start request): the result screen
+static int g_aw_result;
+static void arena_floor_hit(char *me);  // arena_team.h: a hit stopped at HP 1 in an Arena  // the last expedition was an Arena (set when it is left, cleared at the next start request): the result screen
 // arena-world duel (arena_duel.h; 0.4.3-arena7): the Arena entry first looks for an island host (proto AW_PROTO); found,
 // it joins that host's expedition as an invader joins (role 2), else it starts the island itself and hosts (role 1).
 // Kept apart from g_arena_role, which steers the hub Arena's hub-host / hub-join paths.
@@ -2273,14 +2274,17 @@ static unsigned long long arena_hp_floor(char *m, int d, unsigned long long a, u
     }
     char *me = local_player();
     char **mods = me && !IsBadReadPtr(me + 0x1b8, 8) ? *(char ***)(me + 0x1b8) : NULL;
+    int floored = 0;
     if (d < 0 && m && mods && !IsBadReadPtr(mods, 8) && *mods == m && !IsBadReadPtr(m + 0x140, 4) && *(int *)(m + 0x140) > 0 &&
         *(int *)(m + 0x140) + d < 1 && speffect_on(me, 90071614)) {  // ARENA_NODEAD
         static int lines;
         if (lines++ < 100) logf("arena: HP floor: a hit of %d on HP %d stops at 1", -d, *(int *)(m + 0x140));
-        d = 1 - *(int *)(m + 0x140);
+        d = 1 - *(int *)(m + 0x140), floored = 1;
     }
     typedef unsigned long long (*hp_add)(char *, int, unsigned long long, unsigned long long, float, float, unsigned long long);
-    return ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+    unsigned long long r = ((hp_add)(g_base + 0x426130))(m, d, a, b, c, e, f);
+    if (floored) arena_floor_hit(me);  // arena5: out at once (a flask before the round's next check missed it, 0.5.4 19:27:02)
+    return r;
 }
 // teams7 diagnostics (no behaviour change; owner: the Executor's gauge does not fill in the Arena): the only gain from a
 // hit, in the hit calculation 0x43d260 at 0x43e2e6: 0x14048bb90(art gauge [[attacker+0x1b8]+0x148], amount from
