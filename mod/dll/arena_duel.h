@@ -313,6 +313,32 @@ static void aw_pouch_put(char *pd, const aw_pouch *want, const char *why) {
     if (added) ((void (*)(char *))(g_base + 0x1f3990))(pd + 0x1d8);
     if (added || topped || !strstr(why, "refill")) logf("arena-world: %s: the pouch's lent goods put back: %d, counts back: %d%s", why, added, topped, line);
 }
+// The item slots (arena3, owner: the perfume never showed though put back in slot 4): an expedition has
+// 0x1401f2370(pd + 0x1d8) = min(PlayerCommonParam[0] +0xe (4) + o[+0xd8] + o[+0xd9], +0xf (8)) + o[+0xe4], at most 10,
+// o = *(pd + 0x1d8 + 0x2f8) (the merchant's Small Pouch raises it); the hub's Sparring Grounds pouch held 8, so slots
+// 4..7 were there but hidden. In an Arena the extra-slot byte o[+0xe4] is raised until every carried good's slot shows,
+// and set back once the island is left (aw_duel_left).
+static int g_aw_slots_was = -1;  // o[+0xe4] before the Arena raised it
+static void aw_pouch_slots(char *pd, const aw_pouch *want, const char *why) {
+    int need = 0;
+    for (int s = 0; s < 18; s++)
+        if (want->id[s] && want->n[s]) need = s + 1;
+    char *o = pd ? *(char **)(pd + 0x4d0) : NULL;
+    if (!need || !o || IsBadWritePtr(o + 0xe4, 1)) return;
+    int have = ((int (*)(char *))(g_base + 0x1f2370))(pd + 0x1d8), was = (unsigned char)o[0xe4];
+    if (need > 10) need = 10;
+    if (have >= need) return;
+    if (g_aw_slots_was < 0) g_aw_slots_was = was;
+    o[0xe4] = (char)(was + need - have);
+    logf("arena-world: %s: item slots %d -> %d (the extra-slot byte %d -> %d) for the lent goods up to slot %d", why, have,
+         ((int (*)(char *))(g_base + 0x1f2370))(pd + 0x1d8), was, (unsigned char)o[0xe4], need - 1);
+}
+static void aw_pouch_slots_back(void) {
+    char *pd = aw_pd(), *o = pd ? *(char **)(pd + 0x4d0) : NULL;
+    if (g_aw_slots_was < 0) return;
+    if (o && !IsBadWritePtr(o + 0xe4, 1)) logf("arena-world: the island left: the extra-slot byte %d -> %d", (unsigned char)o[0xe4], g_aw_slots_was), o[0xe4] = (char)g_aw_slots_was;
+    g_aw_slots_was = -1;
+}
 static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     unsigned keep[6] = {0};
     int on = g_arena_world && pd && !IsBadReadPtr(pd, 0x400);
@@ -327,6 +353,7 @@ static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     aw_equip_kept(pd, keep, why, 1);
     aw_weapons_tier(pd, 1);
     aw_pouch_put(pd, &pouch, why);
+    aw_pouch_slots(pd, &pouch, why);
 }
 // The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
 // the flask line "set at 200ed7" is inside it): GameDataMan::Reset_forEnterIngameTutorial 0x140200af0 (void; the player
@@ -356,6 +383,7 @@ static void aw_enter_reset_hook(void) {
         aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
         aw_weapons_tier(pd, 0);
         aw_pouch_put(pd, &pouch, "the map load's loadout reset");
+        aw_pouch_slots(pd, &pouch, "the map load's loadout reset");
     }
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
@@ -365,7 +393,7 @@ static void aw_enter_reset_hook(void) {
 static aw_pouch g_aw_hub_pouch;  // the hub's lent goods in the quick slots at the Arena entry
 static void aw_pouch_refill(const char *why) {  // a round start / a revive: the goods as at the Arena entry
     char *pd = aw_pd();
-    if (pd && g_arena_world) aw_pouch_put(pd, &g_aw_hub_pouch, why);
+    if (pd && g_arena_world) aw_pouch_put(pd, &g_aw_hub_pouch, why), aw_pouch_slots(pd, &g_aw_hub_pouch, why);
 }
 static void aw_hub_snapshot(void) {
     char *pd = aw_pd();
@@ -595,6 +623,7 @@ static void aw_duel_left(void) {  // the island expedition is over for this mach
     // arena2 Deck 17:43:15: reverted on "in the hub" the rows went gold again between the start's reset and the map
     // load (the hub is still the loaded world then), so the Arena showed gold: back only once the island is left.
     aw_gold_purple(0, "the island left");
+    aw_pouch_slots_back();
     if (g_aw_role != 2) g_level_set = 0;  // the host's own level: the next start's loadout reset sets it anew (a joiner's: join_over)
     logf("arena-world duel: left the island (role %d, duel state %d, rounds won %d, lost %d)", g_aw_role, g_awd, g_awd_won, g_awd_lost);
     g_aw_role = 0, g_aw_entry = 0, g_awd = AWD_WAIT, g_awd_wait0 = g_awd_seen = g_awd_gone = 0;

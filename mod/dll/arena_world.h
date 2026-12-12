@@ -192,6 +192,7 @@ static void arena_world_frame(int in_exped) {
     if (g_aw_state == 0) {
         logf("arena-world: start: block %08x, position %.1f %.1f %.1f, HP %d, bird route %d", at, p[0], p[1], p[2], hp, aw_bird_route(me));
         aw_level15("arrival on the island");
+        aw_pouch_refill("arrival: refill");  // arena3: the item slots again once the character is in the world
         // arena2 (Deck 17:09:26-28, Team Arena): the tile's collision and assets come in over ~2 s; held at y + 25 and
         // falling between the checks, the character was seen falling three times before the fort appeared. Black until
         // it stands on its spot (or 10 s at most), checked every 0.1 s.
