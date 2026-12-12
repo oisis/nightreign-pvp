@@ -2422,7 +2422,7 @@ static void map_list_draw(const char *where, char *ctl, char *list, int selected
     char *pins[8];
     int n = 0;
     int ours = model && !IsBadReadPtr(model, 0xc0) && *(char **)model == g_base + 0x2c4a548 &&
-               (g_join_in_world() || g_host_switched);
+               (g_join_in_world() || g_host_switched) && !g_arena_world;  // arena4: in the Arena every player's pin stays
     if (ours) {
         char *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
         char *mb = sm ? *(char **)(sm + SM_PLAYERS_BEGIN) : NULL, *me = sm ? *(char **)(sm + SM_PLAYERS_BEGIN + 8) : NULL;
@@ -2524,9 +2524,10 @@ static void marker_clear(void) {
     g_last_step_tick = GetTickCount();
     marker_apply(0);
 }
+// arena4 (owner): in the Arena teammates and opponents keep their pins (compass and map): the rule is for invasions.
 static void marker_apply(int map_rule) {
     int invader = g_invader_in_world();
-    if (!invader && !g_host_switched && !g_join_in_world()) return;
+    if (g_arena_world || (!invader && !g_host_switched && !g_join_in_world())) return;
     char *sm = *(char **)(g_base + RVA_SESSION_MAN_PTR);
     char *mb = sm ? *(char **)(sm + SM_PLAYERS_BEGIN) : NULL, *me = sm ? *(char **)(sm + SM_PLAYERS_BEGIN + 8) : NULL;
     if (invader) host_player_no_update(mb, me);
