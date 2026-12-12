@@ -3899,12 +3899,11 @@ static buf build_arena_plate(const char *game_dir, buf bhd, const char *bdt_path
 #define TEAM_CHEST_FLAG 1042397200u
 // The game gives a lot and every next id after it while there is a row (1102000000..005: one item per row). The
 // Arena's chests (teams8, owner: one talisman each) take a chain of their own, TEAM_CHEST_LOT..+6 (free ids, 1102000017
-// none): copies of 1102000000..005, then one row that is a sure draw from ItemTableParam 1201603 (category 7), the
-// game's own table of 13 talismans (category 4: Cerulean Amber Medallion .. 6110), the one 1201600 draws from. Fields
-// (ItemLotParam, Smithbox NR def): ids +0, categories +0x20, base points +0x40 (u16), counts +0x8a, luck bits +0x92.
+// none): copies of 1102000000..005, then one talisman row (ItemTableParam 1201603, used before arena4, turned out to
+// be one row: 6110 only). Fields (ItemLotParam, Smithbox NR def): ids +0, categories +0x20, base points +0x40 (u16),
+// counts +0x8a, luck bits +0x92.
 #define TEAM_LOT_GAME 1102000000
 #define TEAM_LOT_ROWS 6
-#define TEAM_TALISMAN_TABLE 1201603
 #define TEAM_CHEST_LOT 1102000010u
 static buf team_lot_rows(buf p) {
     buf cur = bnd4_copy(p), next;
@@ -3917,8 +3916,27 @@ static buf team_lot_rows(buf p) {
     }
     // the talisman row, a copy of 1102000003 (Smithbox's layout checked on it: 1100300, category 7, 200 points, 1 item)
     if (size < 0x94 || rd32(row) != 1100300 || rd32(row + 0x20) != 7 || rd16(row + 0x40) != 200 || row[0x8a] != 1) return free(cur.p), (buf){0};
+    // arena4: 8 talismans straight from EquipParamAccessory (lot category 4, as the game's own lots 1406000000.. give
+    // the Sacrificial Twig), 125 points each; the DLL puts 8 new ones from its 61 in before every chest drop
+    static const u32 TALISMANS[8] = {1000, 1100, 2000, 2090, 3000, 4000, 5000, 6070};
     memset(row, 0, 0x60), memset(row + 0x8a, 0, 8), wr16(row + 0x92, 0);
-    wr32(row, TEAM_TALISMAN_TABLE), wr32(row + 0x20, 7), wr16(row + 0x40, 1000), row[0x8a] = 1;
+    for (int k = 0; k < 8; k++) wr32(row + 4 * k, TALISMANS[k]), wr32(row + 0x20 + 4 * k, 4), wr16(row + 0x40 + 2 * k, 125), row[0x8a + k] = 1;
+    // arena4 (owner): no smithing stones in the Arena's chests (ItemTable 1100300 = goods 10102, goods 10100): consumables
+    // and throwables for a fight instead, at the stone's weight
+    static const u32 PVP_GOODS[6][2] = {{1700, 5}, {300, 2}, {1290, 1}, {820, 1}, {3500, 1}, {600, 2}};  // id, count
+    int swapped = 0;
+    for (u32 i = 0; i < rd16(cur.p + 0x0A); i++) {
+        u32 id = rd32(cur.p + 0x40 + i * 24);
+        if (id < TEAM_CHEST_LOT || id >= TEAM_CHEST_LOT + TEAM_LOT_ROWS) continue;
+        u8 *r = cur.p + rd64(cur.p + 0x40 + i * 24 + 8);
+        for (int k = 0; k < 8; k++) {
+            u32 it = rd32(r + 4 * k), cat = rd32(r + 0x20 + 4 * k);
+            if (!((cat == 7 && it == 1100300) || (cat == 1 && it == 10100))) continue;
+            const u32 *g = PVP_GOODS[(id - TEAM_CHEST_LOT + (u32)k) % 6];
+            wr32(r + 4 * k, g[0]), wr32(r + 0x20 + 4 * k, 1), r[0x8a + k] = (u8)g[1], swapped++;
+        }
+    }
+    logf_("team arena: chest lots: %d smithing stone entries swapped for consumables; the talisman row gives 1 of 8 talismans", swapped);
     return cur;
 }
 static int team_chest(buf e) {
