@@ -2287,7 +2287,8 @@ static void diag_ult_gain(char *ult, float amount) {
 // state, [[snd+0x310]+4], set from the enemies' AI: a remote player never sets it). The stamina setter 0x140427f00 drops
 // a cost (r8b 0: actions, HKS, SpEffects) while that bit is set. So that call answers "in battle" while a player of the
 // other side (our team SpEffect on one of the two) is within STAMINA_OPPONENT_M; the music is not touched. Positions
-// from 0x3d0fd0 are map-block local; on two field tiles (area 60, 256 m) the blocks' grid is added.
+// from 0x3d0fd0: one frame for every character on a machine (its origin moves with the loaded area: arena1 Deck log,
+// arena-tile 72/62 was -440/1086 and a second later 0/6 in it), so compared directly.
 #define STAMINA_OPPONENT_M 40.0f
 static int opponent_near(float r) {
     char *wcm = *(char **)(g_base + 0x3c0f0a8), *me = wcm ? *(char **)(wcm + 0x174e8) : NULL;
@@ -2298,20 +2299,14 @@ static int opponent_near(float r) {
     void **vt = *(void ***)set;
     _Alignas(16) float a[4], b[4];
     ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(me, a);
-    unsigned ma = *(unsigned *)(me + 0x38);
     for (int i = 0, n = ((int (*)(void *))vt[0])(set); i < n && i < 8; i++) {
         char *c = ((char *(*)(void *, unsigned long long))vt[1])(set, (unsigned long long)i);
         if (!c || c == me || IsBadReadPtr(c, 0x200) || !chr_is_player(c) || (our_speffect_active(c) == 1) == my || chr_hp(c) <= 0) continue;
-        unsigned cb = *(unsigned *)(c + 0x38);
-        float ox = 0, oz = 0;
-        if (cb != ma) {
-            if (ma >> 24 != 60 || cb >> 24 != 60) continue;
-            ox = 256.0f * ((int)(cb >> 16 & 0xff) - (int)(ma >> 16 & 0xff)), oz = 256.0f * ((int)(cb >> 8 & 0xff) - (int)(ma >> 8 & 0xff));
-        }
         ((void *(*)(void *, void *))(g_base + 0x3d0fd0))(c, b);
-        float dx = b[0] + ox - a[0], dy = b[1] - a[1], dz = b[2] + oz - a[2], d2 = dx * dx + dy * dy + dz * dz;
+        float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d2 = dx * dx + dy * dy + dz * dz;
         static int lines;
-        if (lines < 20 && d2 < 4 * r * r) lines++, logf("stamina: an opponent at %.1f m (blocks %08x / %08x)", __builtin_sqrtf(d2), ma, cb);
+        if (lines < 20 && d2 < 4 * r * r)
+            lines++, logf("stamina: an opponent at %.1f m (blocks %08x / %08x)", __builtin_sqrtf(d2), *(unsigned *)(me + 0x38), *(unsigned *)(c + 0x38));
         if (d2 < r * r) return 1;
     }
     return 0;
