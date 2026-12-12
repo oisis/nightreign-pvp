@@ -201,7 +201,9 @@ static void aw_gold_purple(int on, const char *why) {
     }
     if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "shown purple (rarity 3 -> 2)" : "gold again (rarity 2 -> 3)");
 }
-static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map load (no live character)
+// refresh 0: in a map load (no live character); 1: a reset / round; 2: the check every second (arena4, owner: weapons
+// from the chests too), logged only when it changes a level
+static void aw_weapons_tier(char *pd, int refresh) {
     int changed = 0;
     for (int i = 0; i < 6; i++) {
         unsigned id = aw_weapon_id(pd, i);
@@ -209,7 +211,7 @@ static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map loa
         if (!row) continue;
         int rarity = (unsigned char)row[0x240], lv = (int)(id % 100), want = AW_WEAPON_TIER - rarity, ok = 0;
         if (want < 0) {
-            logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
+            if (refresh != 2) logf("arena-world: weapon slot %d: %u (rarity %d + level %d) above the tier %d: kept (no lower level)", i, id, rarity, lv, AW_WEAPON_TIER);
             continue;
         }
         while (want != lv && (aw_weapon_row(id - lv + want, &ok), !ok)) want += want > lv ? -1 : 1;  // a level with a reinforce row only
@@ -226,7 +228,7 @@ static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map loa
     }
     char *me = local_player();
     if (changed && me && refresh) ((void (*)(char *))(g_base + 0x66eff0))(me);
-    logf("arena-world: hand weapons at the tier %d: now %u %u %u %u %u %u", AW_WEAPON_TIER, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2),
+    if (refresh != 2 || changed) logf("arena-world: hand weapons at the tier %d: now %u %u %u %u %u %u", AW_WEAPON_TIER, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2),
          aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
 }
 // The start's loadout reset, 0x140202aa0(GameDataMan, player data, CharaInitParam id), called by SingleSetup (step 18,
