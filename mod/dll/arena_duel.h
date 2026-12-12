@@ -172,7 +172,34 @@ static int aw_weapon_top(char *pd, char *line, size_t cap) {  // the highest sho
 // then 0x14066eff0(local character) refreshes the character. The inventory index of slot i: 0x1401f2130(pd+0x1d8, i).
 // A level without a reinforce row: the nearest one towards the tier. A rarity above the tier (gold base, level 0
 // already) cannot go lower: kept, logged.
-static void aw_weapons_tier(char *pd) {
+// Gold-base weapons shown purple (arena2, owner): EquipParamWeapon rarity +0x240 3 -> 2 in memory for the 34 rows with
+// rarity 3 (the 26 [Legendary] and the heroes' 8 [Libra] copies; reinforce types 400 / 3400 with level 0 only) while in
+// an Arena, back to 3 in the hub. The rarity is the shown colour and level (rarity + level, 0x1406a4c00); attack comes
+// from the row's base values and its reinforce type (unchanged), so the PvP damage cut for gold weapons (GOLD_PVP_PCT,
+// invasion.c) stays the one difference and is applied once (aw_gold_purpled tells it the row was gold).
+static const unsigned AW_GOLD_IDS[] = {2140000,  3090000,  3100000,  3140000,  3150000,  3170000,  4020000,  4050000,  4080000,
+                                       4100000,  6040000,  7100000,  8100000,  9020000,  11150000, 12200000, 13030000, 15040000,
+                                       15110000, 16090000, 17010000, 20060000, 21060000, 23050000, 33090000, 35090000, 42000000,
+                                       70214000, 70315000, 70902000, 71115000, 71504000, 71609000, 72305000};
+#define AW_GOLD_COUNT (sizeof AW_GOLD_IDS / sizeof *AW_GOLD_IDS)
+static char *g_aw_gold_rows[AW_GOLD_COUNT];  // rows set to purple (NULL: not changed)
+static int aw_gold_purpled(const char *row) {
+    for (unsigned i = 0; row && i < AW_GOLD_COUNT; i++)
+        if (g_aw_gold_rows[i] == row) return 1;
+    return 0;
+}
+static void aw_gold_purple(int on, const char *why) {
+    int n = 0;
+    for (unsigned i = 0; i < AW_GOLD_COUNT; i++) {
+        char *row = on ? aw_weapon_row(AW_GOLD_IDS[i], NULL) : g_aw_gold_rows[i];
+        if (!row || IsBadWritePtr(row + 0x240, 1)) continue;
+        if (on && (unsigned char)row[0x240] == 3) row[0x240] = 2, g_aw_gold_rows[i] = row, n++;
+        if (!on && (unsigned char)row[0x240] == 2) row[0x240] = 3, n++;
+        if (!on) g_aw_gold_rows[i] = NULL;
+    }
+    if (n) logf("arena-world: %s: %d gold weapon rows %s", why, n, on ? "shown purple (rarity 3 -> 2)" : "gold again (rarity 2 -> 3)");
+}
+static void aw_weapons_tier(char *pd, int refresh) {  // refresh 0: in a map load (no live character)
     int changed = 0;
     for (int i = 0; i < 6; i++) {
         unsigned id = aw_weapon_id(pd, i);
@@ -196,7 +223,9 @@ static void aw_weapons_tier(char *pd) {
              aw_weapon_id(pd, i));
     }
     char *me = local_player();
-    if (changed && me) ((void (*)(char *))(g_base + 0x66eff0))(me);
+    if (changed && me && refresh) ((void (*)(char *))(g_base + 0x66eff0))(me);
+    logf("arena-world: hand weapons at the tier %d: now %u %u %u %u %u %u", AW_WEAPON_TIER, aw_weapon_id(pd, 0), aw_weapon_id(pd, 1), aw_weapon_id(pd, 2),
+         aw_weapon_id(pd, 3), aw_weapon_id(pd, 4), aw_weapon_id(pd, 5));
 }
 // The start's loadout reset, 0x140202aa0(GameDataMan, player data, CharaInitParam id), called by SingleSetup (step 18,
 // 0x140b4c54e / 0x140b4c679) and HeroReSelectWait (15, 0x140b4c778): 0x14020d090 empties the inventory and ChrAsm (the
@@ -277,10 +306,12 @@ static void aw_setup_hook(void *gdm, char *pd, unsigned init_id) {
     for (int i = 0; on && i < 6; i++) keep[i] = aw_weapon_id(pd, i);
     if (on) aw_pouch_read(pd, &pouch);
     ((void (*)(void *, char *, unsigned))(g_base + 0x202aa0))(gdm, pd, init_id);
-    if (!on) return (void)logf("arena-world: the start's loadout reset ran (init %u), not an Arena start: left as the game's", init_id);
+    if (!on) return aw_gold_purple(0, "not an Arena start"), (void)logf("arena-world: the start's loadout reset ran (init %u), not an Arena start: left as the game's", init_id);
     char why[64];
     snprintf(why, sizeof why, "the start's loadout reset (init %u)", init_id);
+    aw_gold_purple(1, why);
     aw_equip_kept(pd, keep, why, 1);
+    aw_weapons_tier(pd, 1);
     aw_pouch_put(pd, &pouch, why);
 }
 // The second reset (arena8 Deck run, 01:47:35-36: ChrAsm ids pd+0x30c.. back to 110000 after our SingleSetup re-equip,
@@ -306,7 +337,12 @@ static void aw_enter_reset_hook(void) {
              gdm ? (unsigned char)gdm[0xd8] : 255, gdm ? (unsigned char)gdm[0xda] : 255, rel[0], rel[1], rel[2], rel[3], rel[4], rel[5],
              *(unsigned *)(pd + 0x2f4), *(unsigned *)(pd + 0x2f8), *(unsigned *)(pd + 0x2fc), *(unsigned *)(pd + 0x300), *(unsigned *)(pd + 0x304),
              *(unsigned *)(pd + 0x308));
-    if (on) aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0), aw_pouch_put(pd, &pouch, "the map load's loadout reset");
+    if (on) {
+        aw_gold_purple(1, "the map load's loadout reset");
+        aw_equip_kept(pd, keep, "the map load's loadout reset (0x140200af0)", 0);
+        aw_weapons_tier(pd, 0);
+        aw_pouch_put(pd, &pouch, "the map load's loadout reset");
+    }
 }
 // The hub's loadout (arena8, owner: after any Arena it must be what it was): the 6 hand weapons at the Arena entry,
 // equipped again once back in the Roundtable Hold (3 s after our character is there) wherever a slot holds another id.
@@ -323,6 +359,9 @@ static void aw_hub_snapshot(void) {
 }
 static void aw_hub_restore_frame(void) {  // every frame out of the island (arena_world_frame)
     static DWORD since;
+    int purple = 0;
+    for (unsigned i = 0; i < AW_GOLD_COUNT; i++) purple |= g_aw_gold_rows[i] != NULL;
+    if (purple && hub_here() == 1) aw_gold_purple(0, "back in the Roundtable Hold");
     if (!g_aw_hub_restore || hub_here() != 1) return (void)(since = 0);
     if (!since) since = GetTickCount() | 1;
     char *pd = aw_pd();
@@ -397,7 +436,7 @@ static void aw_upkeep(char *me) {  // every 0.5 s in a duel: noDead, level 15, t
         g_awd_wlvl_done = 1;
         logf("arena-world duel: weapon levels: ours up to %d, the opponent's up to %d: every hand weapon to %d (purple)", g_awd_wlvl, arena_get(AW_LVL_KEY, -100),
              AW_WEAPON_TIER);
-        aw_weapons_tier(pd);
+        aw_weapons_tier(pd, 1);
     }
 }
 static int aw_duel_fell(char *me) {  // off the island in a duel: a lost round when fighting, else just back on the spot

@@ -179,7 +179,7 @@ static void at_begin(char *me, int target) {
     if (pd) own = aw_weapon_top(pd, line, sizeof line);
     logf("team arena: begins: slot %d (team %c, %s), own weapons (id:shown level)%s, own highest %d, the players' highest %d; every hand weapon to %d (purple)",
          g_at_slot, g_at_slot < g_at ? 'A' : 'B', g_aw_role == 1 ? "host" : "joiner", line, own, target, AW_WEAPON_TIER);
-    if (pd) aw_weapons_tier(pd);
+    if (pd) aw_weapons_tier(pd, 1);
     at_round_start(me, 1);
 }
 static void at_upkeep(char *me) {  // every 0.5 s in the match: noDead, level 15, team B's effect
